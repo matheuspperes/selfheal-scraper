@@ -1,0 +1,4 @@
+# cp terraform.tfvars.example terraform.tfvars
+alert_email = "voce@example.com"
+# dynamodb_billing_mode      = "PROVISIONED"  # estritamente dentro do Always Free
+# lambda_reserved_concurrency = 5

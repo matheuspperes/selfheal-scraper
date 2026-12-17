@@ -1,0 +1,136 @@
+import pytest
+from selfheal_contracts import FieldSpec
+from worker.healing.validator import check_fragility, snippet, split_compounds, validate_selector
+
+from tests.helpers import demo_html
+
+V2 = demo_html("v2")
+V1 = demo_html("v1")
+
+
+def field(name: str, type_: str, required: bool = True) -> FieldSpec:
+    return FieldSpec.model_validate({"name": name, "type": type_, "required": required})
+
+
+PRICE = field("price", "decimal")
+TITLE = field("title", "string")
+STOCK = field("in_stock", "boolean")
+
+
+# ------------------------------------------------------------------ accepts good selectors
+@pytest.mark.parametrize(
+    ("html", "spec", "selector", "value"),
+    [
+        (V2, PRICE, '[data-testid="price"]', "3499.90"),
+        (V2, PRICE, '[itemprop="price"]', "3499.90"),
+        (V2, TITLE, '[data-testid="name"]', "Notebook Aurora 14"),
+        (V2, STOCK, '[data-testid="availability"]', True),
+        (V1, PRICE, "span.price", "3499.90"),
+        (V1, TITLE, "h1.product-title", "Notebook Aurora 14"),
+    ],
+)
+def test_accepts_stable_unique_selectors(html: str, spec: FieldSpec, selector: str, value: object) -> None:
+    result = validate_selector(html, spec, selector)
+    assert result.ok and result.value == value and result.match_count == 1 and result.reasons == ()
+
+
+# ------------------------------------------------------------------ adversarial cases
+def test_rejects_selector_matching_zero_elements() -> None:
+    result = validate_selector(V2, PRICE, "span.price")  # the v1 selector does not exist in the v2 layout
+    assert not result.ok and result.match_count == 0 and "casou 0 elementos" in result.reasons[-1]
+
+
+def test_rejects_selector_matching_many_elements() -> None:
+    result = validate_selector(V2, PRICE, '[data-testid="related-price"]')
+    assert not result.ok and result.match_count >= 2 and "EXATAMENTE 1" in result.reasons[-1]
+
+
+def test_rejects_value_of_the_wrong_type() -> None:
+    result = validate_selector(V2, PRICE, '[data-testid="name"]')  # title posing as price
+    assert not result.ok and "decimal" in result.reasons[0] and "Notebook Aurora 14" in result.reasons[0]
+    assert not validate_selector(V2, STOCK, '[data-testid="name"]').ok
+
+
+@pytest.mark.parametrize(
+    ("selector", "fragment"),
+    [
+        ("div.css-1x9fa2 > span", "gerado por build"),
+        ("#_3fKx9z", "gerado por build"),
+        ("div:nth-child(2) > div:nth-child(1) > span:nth-child(3) > b", "nth-child"),
+        ("li:nth-of-type(1) span:nth-of-type(2)", "nth-child"),
+        ("html body div section div span b i", "caminho longo"),
+        ("span:-soup-contains('3.499')", "texto"),
+        ('[data-testid="price"], [itemprop="price"]', "vírgula"),
+    ],
+)
+def test_rejects_fragile_selectors_even_if_they_match_once(selector: str, fragment: str) -> None:
+    reasons = check_fragility(selector)
+    assert reasons and any(fragment in r for r in reasons), reasons
+    assert not validate_selector(V2, PRICE, selector).ok
+
+
+def test_fragile_selector_that_matches_once_is_still_rejected_with_the_reason() -> None:
+    html = '<body><div class="css-1x9fa2"><span class="price">R$ 10,00</span></div></body>'
+    result = validate_selector(html, PRICE, "div.css-1x9fa2 > span")
+    assert result.match_count == 1 and not result.ok and "gerado por build" in result.reasons[0]
+    assert validate_selector(html, PRICE, "span.price").ok
+
+
+def test_single_shallow_nth_child_is_allowed() -> None:
+    html = "<body><ul><li>a</li><li>R$ 10,00</li></ul></body>"
+    assert validate_selector(html, PRICE, "li:nth-child(2)").ok
+
+
+@pytest.mark.parametrize("selector", ["", "   ", "x" * 301, "div[", "::bad(", "a>>b"])
+def test_rejects_empty_oversized_and_invalid_syntax(selector: str) -> None:
+    assert not validate_selector(V2, PRICE, selector).ok
+
+
+def test_rejects_non_css_strategy() -> None:
+    result = validate_selector(V2, PRICE, '//span[@data-testid="price"]', strategy="xpath")
+    assert not result.ok and "CSS" in result.reasons[0]
+
+
+def test_rejects_whole_page_hidden_empty_and_huge_elements() -> None:
+    assert "contém a página inteira" in validate_selector(V2, TITLE, "body").reasons[0]
+    assert not validate_selector(V2, TITLE, "html").ok
+    hidden = '<body><span id="a" style="display:none">R$ 10,00</span><p id="b" hidden>R$ 5,00</p></body>'
+    for sel in ("#a", "#b"):
+        assert "oculto" in validate_selector(hidden, PRICE, sel).reasons[0]
+    assert "não tem texto" in validate_selector("<body><b id='e'></b></body>", TITLE, "#e").reasons[0]
+    huge = f"<body><main id='m'>{'palavra ' * 200}</main></body>"
+    assert "caracteres" in validate_selector(huge, TITLE, "#m").reasons[0]
+
+
+def test_rejects_decoys_inside_script_style_and_template() -> None:
+    html = (
+        '<body><script id="s">{"price": "R$ 10,00"}</script><style id="st">x</style>'
+        '<template id="t"><span>R$ 10,00</span></template></body>'
+    )
+    for sel in ("#s", "#st"):
+        assert not validate_selector(html, PRICE, sel).ok
+
+
+def test_cross_check_requires_text_to_be_visible_on_the_page() -> None:
+    html = '<body><div aria-hidden="true"><b id="x">R$ 10,00</b></div><b id="y">R$ 20,00</b></body>'
+    assert "oculto" in validate_selector(html, PRICE, "#x").reasons[0]
+    assert validate_selector(html, PRICE, "#y").ok
+
+
+def test_required_flag_does_not_leak_optional_fields_into_failure() -> None:
+    assert validate_selector(V2, field("in_stock", "boolean", required=False), '[data-testid="availability"]').ok
+
+
+# ------------------------------------------------------------------ utilities
+def test_split_compounds_ignores_brackets_parens_and_quotes() -> None:
+    assert split_compounds('div > a[href="x y"] + li:not(.a .b) ~ span') == [
+        "div",
+        'a[href="x y"]',
+        "li:not(.a .b)",
+        "span",
+    ]
+
+
+def test_snippet_sanitizes_untrusted_text() -> None:
+    assert snippet('  a\n"b"\x00`c`  ' + "x" * 100).startswith("a 'b'")
+    assert len(snippet("y" * 500)) == 40

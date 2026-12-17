@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "job_id": "01JD8Z3Q5R7T9V1W2X3Y4Z5A6B",
+  "trace_id": "b7e1c0ffee00112233445566778899aa",
+  "seq": 3,
+  "type": "HEAL_ATTEMPT",
+  "ts": "2026-11-30T17:59:03.120000Z",
+  "payload": {
+    "field": "price",
+    "dom_bytes_raw": 184320,
+    "dom_bytes_pruned": 9210,
+    "tokens_in": 2310,
+    "tokens_out": 48,
+    "model": "gemini-flash",
+    "latency_ms": 1420.5
+  }
+}

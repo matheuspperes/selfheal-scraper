@@ -1,0 +1,64 @@
+version: "2"
+
+run:
+  timeout: 5m
+  go: "1.22"
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - errorlint     # exige errors.Is/As e %w (o cliente HTTP depende disso)
+    - bodyclose
+    - noctx         # toda requisição HTTP carrega context
+    - gosec
+    - gocritic
+    - revive
+    - unconvert
+    - prealloc
+    - whitespace
+    - copyloopvar
+  settings:
+    errcheck:
+      check-type-assertions: true
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment   # ruído estético
+        - shadow
+    revive:
+      rules:
+        - name: exported
+        - name: error-return
+        - name: error-naming
+        - name: error-strings
+          disabled: true   # mensagens em português, com acentuação e pontuação própria
+        - name: package-comments
+        - name: unused-parameter
+    gocritic:
+      enabled-tags: [diagnostic, style]
+      disabled-checks:
+        - ifElseChain
+    gosec:
+      excludes:
+        - G104
+  exclusions:
+    generated: lax
+    rules:
+      - path: _test\.go
+        linters: [errcheck, gosec, noctx, bodyclose, gocritic, revive]
+    presets: []
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

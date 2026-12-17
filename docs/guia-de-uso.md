@@ -1,0 +1,151 @@
+# Usage guide and reference (selfheal)
+
+An event-driven scraping engine that **heals itself** when the page layout changes: the worker detects the broken
+selector, prunes the DOM, triggers an agent (LangGraph) that proposes a new selector, validates it deterministically
+and promotes the result to the cache. Target cost: **R$ 0** (AWS Always Free + LocalStack + free LLM).
+
+```
+CLI (Go) ──HTTPS+x-api-key──▶ Lambda Function URL ──▶ SQS (+DLQ) ──▶ Worker 
+                                   │                                     │
+                                   └────────────▶ DynamoDB ◀─────────────┘
+                                                  jobs / selectors      ──▶ demo-target (FastAPI v1/v2)
+```
+
+## Structure
+
+```
+packages/contracts/   JSON schemas (generated), Pydantic models, Go structs, valid/invalid examples
+services/ingest_lambda/   API (POST /jobs, GET /jobs/{id}[/events], GET /metrics/summary, GET /healthz)
+services/demo_target/     fictional store with v1/v2 layout, /admin/layout and /admin/chaos
+services/worker/          SQS consumer: state machine, fetcher, extractor, selector cache, events
+infra/terraform/          modules/{queue,storage,ingest_lambda,observability} + envs/{localstack,aws}
+docs/adr/                 architecture decisions
+```
+
+## Quickstart (LocalStack, zero cost)
+
+Prerequisites: Docker, Terraform ≥ 1.6, Python 3.12+, Go 1.22+.
+**Windows:** follow [docs/WINDOWS.md](docs/WINDOWS.md) (WSL2 + `make`, or native PowerShell with `.\tasks.ps1 <task>`).
+
+```bash
+cp .env.example .env
+make install-dev            # Python dependencies (dev)
+make up                     # LocalStack + demo-target
+make tf-local-init
+make tf-local-apply         # packages the Lambda and provisions SQS/DLQ/DynamoDB/SSM/Lambda; prints SELFHEAL_API_URL
+```
+
+Testing the API:
+
+```bash
+export API=$(terraform -chdir=infra/terraform/envs/localstack output -raw function_url)   # ...no trailing slash
+export KEY=selfheal-local-dev-key
+
+curl -s "$API/healthz"
+curl -s -X POST "$API/jobs" -H "x-api-key: $KEY" -H 'content-type: application/json' -d '{
+  "schema_version":"1.0",
+  "idempotency_key":"demo-product-1-0000001",
+  "target":{"url":"http://demo-target:8080/product/1","domain":"demo-target","page_type":"product_detail","render_mode":"http"},
+  "extraction_spec":{"fields":[{"name":"title","type":"string"},{"name":"price","type":"decimal"}]}
+}'                                                                # 202; repeating => 200 with the same job_id
+curl -s "$API/jobs/<job_id>" -H "x-api-key: $KEY"
+curl -s "$API/jobs/<job_id>/events" -H "x-api-key: $KEY"
+curl -s "$API/metrics/summary" -H "x-api-key: $KEY"
+```
+
+Switching the target's layout (causes selectors to break):
+
+```bash
+curl -s -X POST localhost:8080/admin/layout -H 'content-type: application/json' -d '{"version":"v2"}'
+curl -s -X POST localhost:8080/admin/chaos  -H 'content-type: application/json' -d '{"enabled":true,"every_n":3}'  # 503 every 3 requests
+```
+
+## Worker (Sprint 2)
+
+```bash
+make tf-local-apply         # creates the queue, DLQ and tables (if they do not exist yet)
+make seed                   # seeds the demo-target v1 selectors (idempotent)
+make worker-up              # starts the worker in compose;  make worker-logs  shows the JSON logs
+```
+
+Then send a job through the API (see above) with `"domain":"demo-target"`, `"page_type":"product_detail"` and the fields
+`title` (string), `price` (decimal) and `in_stock` (boolean, optional). With the v2 layout active the job ends in
+`FAILED` with `error.code = SELECTOR_BROKEN`; to re-enable it, go back to v1 and run `make seed` again (creates the next selector version).
+Stopping with `make worker-down` sends SIGTERM: the worker finishes in-flight jobs (up to 30 s) before exiting.
+
+Configuration via environment variables (see `services/worker/src/worker/config.py`): `JOBS_TABLE`, `SELECTORS_TABLE`,
+`QUEUE_URL`, `DLQ_URL`, `MAX_CONCURRENCY`, `BACKOFF_BASE_SECONDS`, `LEASE_SECONDS`, `USER_AGENT`, ...
+
+## CLI (`cli/`, Go)
+
+```bash
+make cli-build                      # 1st run does `go mod tidy` and generates cli/go.sum (commit it); binary in cli/dist/
+export SELFHEAL_API_URL=...  SELFHEAL_API_KEY=...      # or ~/.config/selfheal/config.yaml (api_url, api_key)
+selfheal demo switch-layout v1                         # demo-target (SELFHEAL_DEMO_URL, default http://localhost:8080)
+selfheal run --url http://demo-target:8080/product/1 --page-type product_detail \
+             --field title:string --field price:decimal --wait
+selfheal demo switch-layout v2 && selfheal run ... --wait   # HEALED
+selfheal watch <job_id>             # live timeline + "old → new selector / tokens saved" panel
+selfheal logs <job_id> -f | status <job_id> | metrics [--json] | config | version
+```
+
+Configuration precedence: **flags > env > file**. The key is masked in `config` and redacted from any error.
+Without a TTY (CI/pipe) `watch`, `metrics` and `status` fall back to plain output; `--json` is available; `NO_COLOR` is respected.
+Exit codes: `0` ok · `1` error · `2` invalid usage/config · `3` job `FAILED` · `4` `--wait` timed out.
+Tests: `make cli-test` (httptest + teatest, `-race`) · lint: `make cli-lint` · binaries: `make cli-build-all`.
+
+## Agentic healing (Sprint 3)
+
+When a field's selector breaks (confirmed by two extractions), the worker prunes the DOM (`prune_dom`), asks the LLM
+for a proposal, **validates it deterministically** on the full DOM and only then promotes it (new `ACTIVE` version, `source=llm`).
+The job ends `HEALED` (`result.healed_fields`); if the graph exhausts its attempts, it ends `FAILED/HEAL_EXHAUSTED` and the
+message is copied to the DLQ. The 2nd job with the same layout (same fingerprint) uses the healed selector: **no AI call**.
+Events: `DOM_PRUNED`, `HEAL_ATTEMPT`, `HEAL_VALIDATED`, `SELECTOR_PROMOTED` (+ `CACHE_HIT reason=healed_by_peer`, `HEAL_DEDUPED`).
+
+```bash
+make bench-pruning     # pruning token reduction (target ≥ 85%)
+make test-live-llm     # opt-in: v1→v2 healing with the real LLM (requires LLM_PROVIDER + key in .env)
+curl -H "x-api-key: $SELFHEAL_API_KEY" "$SELFHEAL_API_URL/metrics/summary"   # Function URL (terraform output)
+```
+
+Metrics (`/metrics/summary`, formulas in [docs/metrics.md](docs/metrics.md)): mean/p95 MTTR, % token reduction,
+cache hit rate, healing success rate and total tokens.
+
+Configuration (in `.env`, never in code): `LLM_PROVIDER=gemini|groq`, `GEMINI_API_KEY`/`GROQ_API_KEY`, and optional
+`LLM_MODEL`, `LLM_RPM`, `LLM_TPM` (see `.env.example`). Decisions in [ADR 0004](docs/adr/0004-healing-poda-validacao-single-flight.md).
+
+## Quality
+
+```bash
+make test       # contracts (+drift), Lambda and worker (moto, coverage >= 85%), demo-target, Go contracts
+make lint       # ruff, mypy --strict (Lambda and worker), go vet
+make test-integration             # worker end to end WITHOUT Docker (moto + demo-target in a thread): scenarios a–h
+make integration                  # SINGLE COMMAND on LocalStack: brings up compose, applies Terraform and runs the scenarios
+make test-worker-browser          # real Chromium (needs `playwright install chromium`)
+make tf-validate
+make schemas    # regenerates the JSON Schemas after changing the Pydantic models
+```
+
+## API contract
+
+| Route | Auth | Success | Errors |
+|---|---|---|---|
+| `GET /healthz` | no | 200 | — |
+| `POST /jobs` | `x-api-key` | **202** new · **200** idempotent repeat | 400 invalid JSON · 401 · 409 key reused with a different payload · 413 · **422** list of errors · 500 |
+| `GET /jobs/{id}` | `x-api-key` | 200 | 401 · 404 |
+| `GET /jobs/{id}/events?limit=&after=` | `x-api-key` | 200 + `next_after` (cursor for `--follow`) | 400 · 401 · 404 |
+| `GET /metrics/summary` | `x-api-key` | 200 (MTTR, token reduction, cache hit) | 401 |
+
+Standard error: `{"error":{"code","message","trace_id"[,"details":[{"loc","msg","type"}]]}}`; `x-trace-id` is also sent in the header.
+
+## Cost and security — what is worth knowing
+
+- **Always Free:** SQS (1 M req/month), Lambda (1 M req/month), DynamoDB (25 GB + 25 provisioned RCU/WCU), CloudWatch (log/alarm limits: check your account). Recently created AWS accounts may be on the *Free Plan* with credits and a deadline: check yours.
+- **DynamoDB `PAY_PER_REQUEST` is not part of the Always Free capacity quota** (cents at this scale). To stay
+  strictly free: `dynamodb_billing_mode = "PROVISIONED"` (5/5 per table).
+- The Function URL is public by definition (`auth_type NONE`); the barrier is `x-api-key` (constant time, in SSM). Use
+  `lambda_reserved_concurrency` to limit abuse, and the AWS Budget (US$ 1) alerts by email.
+- The `aws` environment's `terraform.tfstate` contains the generated API key: do not commit it.
+- LocalStack: the image is pinned to `3.8.1`; newer images may require `LOCALSTACK_AUTH_TOKEN`.
+
+Decisions: [ADR 0001](docs/adr/0001-worker-fora-da-lambda.md) · [ADR 0002](docs/adr/0002-idempotencia-em-duas-camadas.md) · [ADR 0003](docs/adr/0003-worker-lease-fencing-e-confirmacao-de-quebra.md) · [ADR 0004](docs/adr/0004-healing-poda-validacao-single-flight.md)

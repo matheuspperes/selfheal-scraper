@@ -1,0 +1,14 @@
+line-length = 120
+target-version = "py312"
+extend-exclude = ["build", ".venv", "infra"]
+
+[lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "S"]
+ignore = ["RUF001", "RUF002", "RUF003"]  # acentos em português
+
+[lint.per-file-ignores]
+"**/tests/**" = ["S101", "S105", "S106", "S108", "S311", "SIM117", "E501", "RUF012"]
+"services/demo_target/app.py" = ["S104"]
+
+[format]
+quote-style = "double"

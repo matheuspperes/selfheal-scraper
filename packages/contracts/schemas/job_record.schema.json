@@ -1,0 +1,340 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://selfheal.dev/schemas/job_record.schema.json",
+  "$defs": {
+    "ExtractionSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/FieldSpec"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        }
+      },
+      "required": [
+        "fields"
+      ],
+      "title": "ExtractionSpec",
+      "type": "object"
+    },
+    "FieldSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/FieldType"
+        },
+        "required": {
+          "default": true,
+          "title": "Required",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "FieldSpec",
+      "type": "object"
+    },
+    "FieldType": {
+      "enum": [
+        "string",
+        "integer",
+        "decimal",
+        "boolean"
+      ],
+      "title": "FieldType",
+      "type": "string"
+    },
+    "JobError": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "pattern": "^[A-Z][A-Z0-9_]{1,63}$",
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "maxLength": 1000,
+          "title": "Message",
+          "type": "string"
+        },
+        "retryable": {
+          "default": false,
+          "title": "Retryable",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "JobError",
+      "type": "object"
+    },
+    "JobOptions": {
+      "additionalProperties": false,
+      "properties": {
+        "max_heal_attempts": {
+          "default": 2,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Max Heal Attempts",
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 30,
+          "maximum": 120,
+          "minimum": 1,
+          "title": "Timeout S",
+          "type": "integer"
+        },
+        "force_heal": {
+          "default": false,
+          "title": "Force Heal",
+          "type": "boolean"
+        }
+      },
+      "title": "JobOptions",
+      "type": "object"
+    },
+    "JobRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "idempotency_key": {
+          "pattern": "^[A-Za-z0-9._:-]{16,128}$",
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "extraction_spec": {
+          "$ref": "#/$defs/ExtractionSpec"
+        },
+        "options": {
+          "$ref": "#/$defs/JobOptions",
+          "default": {
+            "max_heal_attempts": 2,
+            "timeout_s": 30,
+            "force_heal": false
+          }
+        }
+      },
+      "required": [
+        "schema_version",
+        "idempotency_key",
+        "target",
+        "extraction_spec"
+      ],
+      "title": "JobRequest",
+      "type": "object"
+    },
+    "JobResult": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Data",
+          "type": "object"
+        },
+        "selectors_used": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "title": "Selectors Used",
+          "type": "object"
+        },
+        "healed_fields": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Healed Fields",
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "title": "JobResult",
+      "type": "object"
+    },
+    "JobStatus": {
+      "enum": [
+        "QUEUED",
+        "RUNNING",
+        "SUCCEEDED",
+        "HEALED",
+        "FAILED"
+      ],
+      "title": "JobStatus",
+      "type": "string"
+    },
+    "RenderMode": {
+      "enum": [
+        "http",
+        "browser"
+      ],
+      "title": "RenderMode",
+      "type": "string"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "maxLength": 2048,
+          "pattern": "^https?://[^\\s/?#]+([/?#]\\S*)?$",
+          "title": "Url",
+          "type": "string"
+        },
+        "domain": {
+          "pattern": "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$",
+          "title": "Domain",
+          "type": "string"
+        },
+        "page_type": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Page Type",
+          "type": "string"
+        },
+        "render_mode": {
+          "$ref": "#/$defs/RenderMode",
+          "default": "http"
+        }
+      },
+      "required": [
+        "url",
+        "domain",
+        "page_type"
+      ],
+      "title": "Target",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "job_id": {
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+      "title": "Job Id",
+      "type": "string"
+    },
+    "trace_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Trace Id",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/JobStatus"
+    },
+    "request": {
+      "$ref": "#/$defs/JobRequest"
+    },
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JobResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JobError"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "created_at": {
+      "format": "date-time",
+      "pattern": "(Z|[+-]00:00)$",
+      "title": "Created At",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "pattern": "(Z|[+-]00:00)$",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "attempts": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Attempts",
+      "type": "integer"
+    },
+    "lease_expires_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "pattern": "(Z|[+-]00:00)$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Lease Expires At"
+    }
+  },
+  "required": [
+    "job_id",
+    "trace_id",
+    "status",
+    "request",
+    "created_at",
+    "updated_at",
+    "version"
+  ],
+  "title": "JobRecord",
+  "type": "object"
+}

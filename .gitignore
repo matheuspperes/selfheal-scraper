@@ -1,0 +1,33 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.venv/
+.env
+build/
+*.zip
+ 
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+crash.log
+ 
+# Go
+/cli/bin/
+*.test
+ 
+# Build artifacts, coverage and editor
+/cli/dist/
+*.out
+htmlcov/
+coverage.xml
+*.cast
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*Zone.Identifier

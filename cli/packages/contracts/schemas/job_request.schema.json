@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://selfheal.dev/schemas/job_request.schema.json",
+  "$defs": {
+    "ExtractionSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/FieldSpec"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        }
+      },
+      "required": [
+        "fields"
+      ],
+      "title": "ExtractionSpec",
+      "type": "object"
+    },
+    "FieldSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/FieldType"
+        },
+        "required": {
+          "default": true,
+          "title": "Required",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "FieldSpec",
+      "type": "object"
+    },
+    "FieldType": {
+      "enum": [
+        "string",
+        "integer",
+        "decimal",
+        "boolean"
+      ],
+      "title": "FieldType",
+      "type": "string"
+    },
+    "JobOptions": {
+      "additionalProperties": false,
+      "properties": {
+        "max_heal_attempts": {
+          "default": 2,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Max Heal Attempts",
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 30,
+          "maximum": 120,
+          "minimum": 1,
+          "title": "Timeout S",
+          "type": "integer"
+        },
+        "force_heal": {
+          "default": false,
+          "title": "Force Heal",
+          "type": "boolean"
+        }
+      },
+      "title": "JobOptions",
+      "type": "object"
+    },
+    "RenderMode": {
+      "enum": [
+        "http",
+        "browser"
+      ],
+      "title": "RenderMode",
+      "type": "string"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "maxLength": 2048,
+          "pattern": "^https?://[^\\s/?#]+([/?#]\\S*)?$",
+          "title": "Url",
+          "type": "string"
+        },
+        "domain": {
+          "pattern": "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$",
+          "title": "Domain",
+          "type": "string"
+        },
+        "page_type": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Page Type",
+          "type": "string"
+        },
+        "render_mode": {
+          "$ref": "#/$defs/RenderMode",
+          "default": "http"
+        }
+      },
+      "required": [
+        "url",
+        "domain",
+        "page_type"
+      ],
+      "title": "Target",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "idempotency_key": {
+      "pattern": "^[A-Za-z0-9._:-]{16,128}$",
+      "title": "Idempotency Key",
+      "type": "string"
+    },
+    "target": {
+      "$ref": "#/$defs/Target"
+    },
+    "extraction_spec": {
+      "$ref": "#/$defs/ExtractionSpec"
+    },
+    "options": {
+      "$ref": "#/$defs/JobOptions",
+      "default": {
+        "max_heal_attempts": 2,
+        "timeout_s": 30,
+        "force_heal": false
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "idempotency_key",
+    "target",
+    "extraction_spec"
+  ],
+  "title": "JobRequest",
+  "type": "object"
+}

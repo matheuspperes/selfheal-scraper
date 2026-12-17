@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ p.name }} — Loja Demo</title>
+  <link rel="preload" href="/static/app.9f3c1.css" as="style">
+  <style>
+    :root{--c-primary:#4f46e5;--c-surface:#fff}
+    .css-1x9fa2{display:grid;gap:16px}.css-7b3d0e{font-size:2rem}.css-q81zk{color:var(--c-primary)}
+    {% for i in range(300) %}
+    .u-{{ i }}{margin:{{ i }}px;padding:{{ i % 7 }}px}
+    {% endfor %}
+  </style>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"{{ p.name }}","offers":{"@type":"Offer","price":"{{ p.price }}","priceCurrency":"BRL"}}</script>
+  <script>
+    window.__BOOTSTRAP__ = {
+      "build": "2026.11.30-9f3c1",
+      "flags": { {% for i in range(200) %}"exp_{{ i }}": {{ 'true' if i % 3 == 0 else 'false' }}{{ ',' if not loop.last }}{% endfor %} },
+      "tracking": [ {% for i in range(400) %}{"id": "evt-{{ i }}", "sel": ".css-{{ i }}a{{ i * 7 }}f", "ts": {{ 1700000000 + i }}}{{ ',' if not loop.last }}{% endfor %} ]
+    };
+  </script>
+</head>
+<body class="css-1x9fa2">
+  <div id="app" data-reactroot="">
+    <header class="css-q81zk">
+      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12l9-9 9 9M5 10v10h14V10{% for i in range(200) %} M{{ i }} {{ i }}l1 1{% endfor %}"/></svg>
+      <nav aria-label="principal"><a href="/">Início</a><a href="#">{{ p.category }}</a></nav>
+    </header>
+    <section class="css-7b3d0e" data-testid="product-card" itemscope itemtype="https://schema.org/Product">
+      <h2 data-testid="name" itemprop="name">{{ p.name }}</h2>
+      <p data-testid="summary">{{ p.description }}</p>
+      <div class="css-1x9fa2" data-testid="purchase">
+        <div><span data-testid="price" itemprop="price" content="{{ p.price }}">R$&nbsp;{{ price }}</span></div>
+        <div data-testid="availability" data-state="{{ 'available' if p.in_stock else 'sold-out' }}" role="status">{{ 'Disponível' if p.in_stock else 'Esgotado' }}</div>
+      </div>
+    </section>
+    <aside aria-label="relacionados" class="css-1x9fa2">
+      {% for o in others %}
+      <article><a href="/product/{{ o.id }}">{{ o.name }}</a> <span data-testid="related-price">R$&nbsp;{{ format_brl(o.price) }}</span></article>
+      {% endfor %}
+    </aside>
+  </div>
+  <noscript>Ative o JavaScript.</noscript>
+</body>
+</html>

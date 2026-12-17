@@ -1,0 +1,80 @@
+name: selfheal
+
+services:
+  localstack:
+    image: ${LOCALSTACK_IMAGE:-localstack/localstack:3.8.1}
+    container_name: selfheal-localstack
+    ports:
+      - "127.0.0.1:4566:4566"
+    environment:
+      SERVICES: sqs,dynamodb,lambda,iam,logs,cloudwatch,ssm,sns,sts
+      LAMBDA_DOCKER_NETWORK: selfheal
+      LAMBDA_RUNTIME_ENVIRONMENT_TIMEOUT: "60"
+      DEBUG: "0"
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
+    volumes:
+      # Necessário para o LocalStack criar os containers das Lambdas.
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:4566/_localstack/health | grep -q '\"sqs\": \"\\(available\\|running\\)\"'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [selfheal]
+
+  demo-target:
+    build: ./services/demo_target
+    container_name: selfheal-demo-target
+    ports:
+      - "127.0.0.1:${DEMO_TARGET_PORT:-8080}:8080"
+    environment:
+      DEMO_LAYOUT: ${DEMO_LAYOUT:-v1}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [selfheal]
+
+  worker:
+    # Sprint 2. Subir DEPOIS de `make tf-local-apply` (cria fila e tabelas): `make worker-up`.
+    profiles: ["worker"]
+    build:
+      context: .
+      dockerfile: services/worker/Dockerfile
+    container_name: selfheal-worker
+    depends_on:
+      localstack:
+        condition: service_healthy
+      demo-target:
+        condition: service_started
+    environment:
+      # LocalStack aceita qualquer credencial; na AWS real o worker usa a role da instância (nada de segredo aqui).
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+      JOBS_TABLE: selfheal-jobs
+      SELECTORS_TABLE: selfheal-selectors
+      QUEUE_URL: http://localstack:4566/000000000000/selfheal-jobs
+      DLQ_URL: http://localstack:4566/000000000000/selfheal-jobs-dlq
+      MAX_CONCURRENCY: ${WORKER_CONCURRENCY:-5}
+      BACKOFF_BASE_SECONDS: ${WORKER_BACKOFF_BASE_SECONDS:-5}
+      USER_AGENT: ${WORKER_USER_AGENT:-selfheal-worker/1.0}
+      # Healing agêntico (Sprint 3): sem LLM_PROVIDER o worker se comporta como na Sprint 2. Chaves vêm do .env (não commitado).
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_RPM: ${LLM_RPM:-}
+      LLM_TPM: ${LLM_TPM:-}
+    stop_grace_period: 40s # > SHUTDOWN_TIMEOUT_SECONDS (30): o SIGTERM deixa os jobs em andamento terminarem
+    read_only: true
+    tmpfs:
+      - /tmp # Chromium e HOME
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    networks: [selfheal]
+
+networks:
+  selfheal:
+    name: selfheal

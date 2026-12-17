@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://selfheal.dev/schemas/selector_record.schema.json",
+  "$defs": {
+    "SelectorSource": {
+      "enum": [
+        "seed",
+        "llm"
+      ],
+      "title": "SelectorSource",
+      "type": "string"
+    },
+    "SelectorStatus": {
+      "enum": [
+        "ACTIVE",
+        "SUSPECT",
+        "BROKEN",
+        "RETIRED"
+      ],
+      "title": "SelectorStatus",
+      "type": "string"
+    },
+    "SelectorStrategy": {
+      "enum": [
+        "css",
+        "xpath"
+      ],
+      "title": "SelectorStrategy",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "domain": {
+      "pattern": "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$",
+      "title": "Domain",
+      "type": "string"
+    },
+    "page_type": {
+      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+      "title": "Page Type",
+      "type": "string"
+    },
+    "field": {
+      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+      "title": "Field",
+      "type": "string"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "strategy": {
+      "$ref": "#/$defs/SelectorStrategy"
+    },
+    "selector": {
+      "maxLength": 512,
+      "minLength": 1,
+      "title": "Selector",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/SelectorStatus"
+    },
+    "dom_fingerprint": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Dom Fingerprint"
+    },
+    "source": {
+      "$ref": "#/$defs/SelectorSource"
+    },
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "success_count": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Success Count",
+      "type": "integer"
+    },
+    "failure_count": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Failure Count",
+      "type": "integer"
+    },
+    "created_at": {
+      "format": "date-time",
+      "pattern": "(Z|[+-]00:00)$",
+      "title": "Created At",
+      "type": "string"
+    },
+    "last_success_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "pattern": "(Z|[+-]00:00)$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Last Success At"
+    }
+  },
+  "required": [
+    "domain",
+    "page_type",
+    "field",
+    "version",
+    "strategy",
+    "selector",
+    "status",
+    "source",
+    "confidence",
+    "created_at"
+  ],
+  "title": "SelectorRecord",
+  "type": "object"
+}

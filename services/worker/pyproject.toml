@@ -1,0 +1,29 @@
+[project]
+name = "selfheal-worker"
+version = "0.2.0"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "../../packages/contracts/python", "../demo_target"]
+markers = [
+  "integration: sobe worker + demo-target + AWS (moto por padrão; LocalStack com INTEGRATION_MODE=localstack)",
+  "browser: exige Chromium do Playwright",
+  "live_llm: chama o LLM real (opt-in: LLM_PROVIDER + chave; consome cota) -- make test-live-llm",
+]
+addopts = "--cov=worker --cov-report=term-missing --cov-fail-under=85 -m 'not browser and not live_llm'"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.coverage.run]
+branch = true
+omit = ["src/worker/__main__.py"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+mypy_path = "src:../../packages/contracts/python:../demo_target"
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["boto3.*", "botocore.*", "moto.*", "playwright.*", "bs4.*"]
+ignore_missing_imports = true

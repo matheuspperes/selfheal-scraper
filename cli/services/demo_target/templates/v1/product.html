@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>{{ p.name }} | Loja Demo</title>
+  <style>body{font-family:sans-serif}.price{color:#0a7d2c;font-weight:bold}.stock.out{color:#b00020}</style>
+</head>
+<body>
+  <header><nav><a href="/">Início</a> · <a href="#">{{ p.category }}</a></nav></header>
+  <main class="product">
+    <h1 class="product-title">{{ p.name }}</h1>
+    <p class="description">{{ p.description }}</p>
+    <div class="buy-box">
+      <span class="price">R$ {{ price }}</span>
+      <span class="stock {{ 'in' if p.in_stock else 'out' }}">{{ 'Em estoque' if p.in_stock else 'Indisponível' }}</span>
+    </div>
+  </main>
+  <footer>Loja Demo © 2026</footer>
+  <script>window.dataLayer = window.dataLayer || [];</script>
+</body>
+</html>

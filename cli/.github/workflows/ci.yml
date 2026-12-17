@@ -1,0 +1,109 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: python (ruff · mypy --strict · pytest · bench)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            services/*/requirements*.txt
+            packages/contracts/python/requirements*.txt
+      - uses: actions/setup-go@v5 # `make lint` roda go vet nos contratos
+        with:
+          go-version-file: packages/contracts/go/go.mod
+      - run: make install-dev
+      - run: make lint # ruff + ruff format --check + mypy --strict (Lambda e worker) + go vet
+      - run: make test-contracts test-lambda test-demo test-worker # unitários + integração em moto, cobertura >= 85%
+      - run: make bench-pruning # falha se a redução de tokens da poda ficar abaixo de 85%
+      - run: python -m playwright install --with-deps chromium
+      - run: make test-worker-browser
+
+  go:
+    name: go (vet · golangci-lint · test -race)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - run: go vet ./...
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.5.0
+          working-directory: cli
+      - run: go test -race -count=1 -coverprofile=coverage.out ./...
+      - run: go tool cover -func=coverage.out | tail -1
+      - name: contratos Go
+        working-directory: packages/contracts/go
+        run: go vet ./... && go test ./...
+
+  cli-binaries:
+    name: cli (binários cross-platform)
+    needs: go
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # git describe para a versão
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - run: make -C cli checksums # linux/darwin/windows x amd64/arm64 + SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: selfheal-cli
+          path: cli/dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  terraform:
+    name: terraform (fmt · validate)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+      - run: make tf-validate
+
+  docker:
+    name: docker (build das imagens)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - run: docker compose --profile worker config -q
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: services/worker/Dockerfile
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: docker/build-push-action@v6
+        with:
+          context: services/demo_target
+          file: services/demo_target/Dockerfile
+          push: false

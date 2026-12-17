@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://selfheal.dev/schemas/job_message.schema.json",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "job_id": {
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+      "title": "Job Id",
+      "type": "string"
+    },
+    "trace_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Trace Id",
+      "type": "string"
+    },
+    "enqueued_at": {
+      "format": "date-time",
+      "pattern": "(Z|[+-]00:00)$",
+      "title": "Enqueued At",
+      "type": "string"
+    },
+    "attempt_hint": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Attempt Hint",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "job_id",
+    "trace_id",
+    "enqueued_at"
+  ],
+  "title": "JobMessage",
+  "type": "object"
+}

@@ -1,0 +1,2 @@
+# Runtime da Lambda (boto3/botocore já vêm no runtime python3.12)
+pydantic>=2.9,<3

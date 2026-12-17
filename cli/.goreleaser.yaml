@@ -1,0 +1,36 @@
+# Opcional: releases com `goreleaser release --clean` (dispara por tag vX.Y.Z). `goreleaser build --snapshot --clean` testa local.
+version: 2
+project_name: selfheal
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: selfheal
+    main: .
+    binary: selfheal
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X github.com/selfheal/cli/internal/version.Version={{ .Version }}
+      - -X github.com/selfheal/cli/internal/version.Commit={{ .ShortCommit }}
+      - -X github.com/selfheal/cli/internal/version.Date={{ .Date }}
+
+archives:
+  - formats: [tar.gz]
+    name_template: "selfheal_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+
+checksum:
+  name_template: SHA256SUMS
+
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^chore:"]

@@ -1,0 +1,13 @@
+# Evita que o Git no Windows converta para CRLF arquivos que rodam em Linux (containers) ou que o Terraform formata.
+* text=auto
+*.sh text eol=lf
+*.tf text eol=lf
+*.tfvars text eol=lf
+*.py text eol=lf
+*.go text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+Dockerfile text eol=lf
+Makefile text eol=lf
+*.ps1 text eol=crlf
