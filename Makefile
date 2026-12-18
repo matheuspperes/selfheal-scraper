@@ -10,9 +10,11 @@ LAMBDA    := services/ingest_lambda
 DEMO      := services/demo_target
 WORKER    := services/worker
 CONTRACTS := packages/contracts
+SCENARIO  := examples/real_scenario
+ROTATE_EVERY_S ?= 300
 
 .PHONY: help install-dev up down logs schemas schemas-check build-lambda \
-        test test-contracts test-lambda test-demo test-go test-worker test-worker-browser test-live-llm bench-pruning cli-deps cli-tidy cli-build cli-build-all cli-test cli-lint \
+        test test-contracts test-lambda test-demo test-go test-worker test-examples scenario-rotate scenario-real test-worker-browser test-live-llm bench-pruning cli-deps cli-tidy cli-build cli-build-all cli-test cli-lint \
         demo demo-offline demo-record test-integration test-integration-localstack integration worker-up worker-down worker-logs seed lint fmt \
         tf-fmt tf-validate tf-local-init tf-local-apply tf-local-destroy \
         tf-aws-init tf-aws-plan tf-aws-apply
@@ -76,7 +78,10 @@ build-lambda: ## Monta o pacote da Lambda (linux/x86_64, py3.12) para o Terrafor
 	$(PY) $(LAMBDA)/scripts/build_package.py
 
 # ---------------------------------------------------------------- tests / quality
-test: test-contracts test-lambda test-demo test-worker test-go cli-test ## Roda todas as suítes (sem Docker)
+test: test-contracts test-lambda test-demo test-worker test-examples test-go cli-test ## Roda todas as suítes (sem Docker)
+
+test-examples: ## Scenario automation (examples/real_scenario): unit tests, coverage >= 90%
+	cd $(SCENARIO) && $(PY) -m pytest -q
 
 test-contracts: schemas-check ## Contratos: Pydantic + drift + exemplos
 	cd $(CONTRACTS)/python && $(PY) -m pytest -q
@@ -118,6 +123,12 @@ demo: ## Demo ponta a ponta com LLM real (precisa de LLM_PROVIDER + chave no .en
 demo-offline: ## Demo determinística sem chave nem rede (LLM_PROVIDER=replay: respostas gravadas, NÃO é IA)
 	bash scripts/demo.sh --offline
 
+scenario-rotate: ## Scenario: demo-target rotates its layout every ROTATE_EVERY_S (300) s; submits a job every 60 s (needs the stack up + real LLM)
+	$(PY) $(SCENARIO)/run.py --scenario rotate --rotate-every-s $(ROTATE_EVERY_S) --interval-s 60
+
+scenario-real: ## Scenario: books.toscrape.com with wrong seeded selectors, healed by the real LLM (needs the stack up + real LLM)
+	$(PY) $(SCENARIO)/run.py --scenario real --interval-s 60
+
 demo-record: ## Grava docs/demo.gif com vhs (precisa de vhs, ttyd e ffmpeg)
 	bash scripts/record_demo.sh
 
@@ -129,6 +140,7 @@ lint: ## ruff + mypy --strict (Lambda e worker) + go vet
 	ruff format --check .
 	cd $(LAMBDA) && $(PY) -m mypy app
 	cd $(WORKER) && $(PY) -m mypy src tests
+	cd $(SCENARIO) && MYPYPATH=../../$(CONTRACTS)/python $(PY) -m mypy --strict run.py tests
 	cd $(CONTRACTS)/go && go vet ./...
 	@command -v golangci-lint >/dev/null && $(MAKE) cli-lint || echo 'golangci-lint ausente: pulando o lint da CLI'
 

@@ -2,7 +2,7 @@
 .SYNOPSIS
   Equivalente do Makefile para Windows (PowerShell 5.1+ ou 7+). Uso:  .\tasks.ps1 <tarefa>
   Tarefas: help, install-dev, up, down, logs, schemas, schemas-check, build-lambda, test, test-contracts,
-           test-lambda, test-demo, test-worker, test-worker-browser, test-live-llm, bench-pruning, test-integration,
+           test-lambda, test-demo, test-worker, test-worker-browser, test-examples, scenario-rotate, scenario-real, test-live-llm, bench-pruning, test-integration,
            test-integration-localstack, integration, demo, demo-offline, demo-record, worker-up, worker-down, worker-logs, seed, test-go, cli-tidy, cli-build, cli-build-all, cli-test, cli-lint, lint, fmt, tf-fmt, tf-validate, tf-local-init, tf-local-apply,
            tf-local-destroy, tf-aws-init, tf-aws-plan, tf-aws-apply
 #>
@@ -56,6 +56,11 @@ function Install-Dev {
 function Test-Contracts {
     Invoke-Py @("-m", "selfheal_contracts.generate", "--check") "packages/contracts/python"
     Invoke-Py @("-m", "pytest", "-q") "packages/contracts/python"
+}
+function Test-Examples { Invoke-Py @("-m", "pytest", "-q") "examples/real_scenario" }
+function Invoke-Scenario {
+    param([string[]]$Arguments)
+    Invoke-Py (@("examples/real_scenario/run.py") + $Arguments + @("--interval-s", "60"))
 }
 function Test-Lambda { Invoke-Py @("-m", "pytest", "-q") "services/ingest_lambda" }
 function Test-Demo { Invoke-Py @("-m", "pytest", "-q") "services/demo_target" }
@@ -146,6 +151,12 @@ switch ($Task) {
     "cli-test"         { Test-Cli }
     "cli-lint"         { Lint-Cli }
     "test-worker"      { Test-Worker }
+    "test-examples"    { Test-Examples }
+    "scenario-rotate" {
+        $every = if ($env:ROTATE_EVERY_S) { $env:ROTATE_EVERY_S } else { "300" }
+        Invoke-Scenario @("--scenario", "rotate", "--rotate-every-s", $every)
+    }
+    "scenario-real"    { Invoke-Scenario @("--scenario", "real") }
     "test-worker-browser" { Test-WorkerBrowser }
     "test-live-llm" { Test-LiveLlm }
     "bench-pruning" { Test-BenchPruning }
@@ -164,12 +175,15 @@ switch ($Task) {
         Invoke-Native "terraform" @("-chdir=$TfLocal", "apply", "-auto-approve", "-input=false")
         Test-IntegrationLocalstack
     }
-    "test"             { Test-Contracts; Test-Lambda; Test-Demo; Test-Worker; Test-Go; Test-Cli }
+    "test"             { Test-Contracts; Test-Lambda; Test-Demo; Test-Worker; Test-Examples; Test-Go; Test-Cli }
     "lint" {
         Invoke-Py @("-m", "ruff", "check", ".")
         Invoke-Py @("-m", "ruff", "format", "--check", ".")
         Invoke-Py @("-m", "mypy", "app") "services/ingest_lambda"
         Invoke-Py @("-m", "mypy", "src", "tests") "services/worker"
+        $env:MYPYPATH = "../../packages/contracts/python"
+        try { Invoke-Py @("-m", "mypy", "--strict", "run.py", "tests") "examples/real_scenario" }
+        finally { Remove-Item Env:MYPYPATH -ErrorAction SilentlyContinue }
         Invoke-Native "go" @("vet", "./...") "packages/contracts/go"
     }
     "fmt" {
