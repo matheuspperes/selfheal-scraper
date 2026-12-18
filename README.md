@@ -66,19 +66,22 @@ The script fails (exit ≠ 0) if any expected state or event does not show up, a
 ## Measured metrics
 
 Only numbers I actually measured go here. The healing rows come from one `make demo` run with a real LLM
-(`gemini-3.5-flash-lite`) on 2026-12-17; they depend on the model and on the machine.
+(`gemini-3.5-flash-lite`) on 2026-12-17; the scenario rows come from `examples/real_scenario` runs on 2026-12-17/18.
+They depend on the model and on the machine.
 
 | Metric | Value | How it was measured |
 |---|---|---|
 | DOM token reduction (v2 layout, 3 pages) | **97.8%** (≈ 10.6k → ≈ 240 tokens, `chars/4` estimate) | `make bench-pruning` |
 | Aggregate reduction (6 pages, v1 + v2) | **96.8%** (v1 ≈ 41%: tiny pages) | `make bench-pruning` |
-| Worker tests | **501** passing, **95%** coverage | `make test-worker` |
-| Lambda / contracts / demo-target tests | **55** (98%) · **76** · **15** | `make test` |
+| Worker tests | **510** passing, **95%** coverage | `make test-worker` |
+| Lambda / contracts / demo-target / scenario tests | **55** (98%) · **76** · **37** (100%) · **47** (99%) | `make test` |
 | Go CLI tests | **111** (85–98% coverage per package) | `make cli-test` |
 | Healing MTTR (breakage → promotion) | **2.59 s** mean · **3.36 s** p95 (2 healed fields) | `make demo` → `selector_healing.mttr_seconds` |
 | LLM tokens per promotion | **≈ 903** (1,805 tokens / 2 promotions: 1,669 in · 136 out) | `make demo` → `tokens.llm_per_promotion` |
 | Healing success rate / `ai_avoided_ratio` | **100%** (2/2, first attempt) / **0%** (every breakage in the demo is new; the 3rd job reuses the cache) | `make demo` |
-| Total demo duration | **137 s** (target < 2 min missed by 17 s, with Docker images already cached; offline `replay` run: 116 s) | `scripts/demo.sh` prints the time |
+| Total demo duration | **130–137 s** (two runs; target < 2 min missed, with Docker images already cached; offline `replay` run: 116 s) | `scripts/demo.sh` prints the time |
+| Layout rotation, 7 jobs (v1 ⇄ v2 every 2 min) | LLM calls **2 → 1**, tokens **3,270 → 1,448 (−56%)**, `ai_avoided_ratio` **0.36 → 0.60**, MTTR mean **1.78 s**, 100% success (before → after reusing prior selectors by layout fingerprint) | `make scenario-rotate` |
+| Real site with wrong seeded selectors (books.toscrape.com) | **3/3** fields healed on the first attempt (≈ 960 input tokens per field), following jobs served from cache | `make scenario-real` |
 
 Formulas and definitions: [docs/metrics.md](docs/metrics.md).
 
