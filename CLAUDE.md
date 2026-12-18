@@ -1,133 +1,134 @@
 # CLAUDE.md — selfheal
 
-Monorepo de scraping **auto-reparável** (self-healing), custo R$ 0 (AWS Always Free / LocalStack).
-Portfólio: quando o layout do site muda e o seletor quebra, o worker pede a um LLM um novo seletor,
-valida de forma determinística no DOM completo e promove o seletor com segurança.
+**Self-healing** scraping monorepo, zero cost (R$ 0; AWS Always Free / LocalStack).
+Portfolio project: when a site's layout changes and the selector breaks, the worker asks an LLM for a new selector,
+validates it deterministically against the full DOM, and safely promotes it.
 
-Idioma: respostas ao usuário em **português (pt-BR)**; docs (`docs/`, ADRs) e README em **inglês**.
-Ambiente do usuário: Windows + **WSL2/Ubuntu**, projeto em `~/dev/selfheal`. Tudo roda no WSL.
+Language: **English** for everything in the repository — code, comments, docstrings, docs, ADRs, README and this file. Replies to the user in chat stay in Portuguese (pt-BR).
+Exception (legacy, not yet translated): user-visible strings — CLI output, error/log messages, event messages, the LLM prompt and validator messages — are still in Portuguese; the `replay` provider parses the Portuguese prompt (regex ``Campo: `name` ``), so translating the prompt requires updating replay and its tests together.
+User environment: Windows + **WSL2/Ubuntu**, project in `~/dev/selfheal`. Everything runs in WSL.
 
-## Regras obrigatórias (valem para qualquer mudança)
+## Mandatory rules (apply to every change)
 
-- Clean Code; tipagem estrita (`mypy --strict` no Python, `go vet` no Go).
-- Erros de domínio explícitos (tipos próprios), nada de `except Exception` mudo.
-- Logs estruturados em JSON, sempre com `trace_id`.
-- Nenhum segredo no código (`.env` fora do git; SSM em AWS). Menor privilégio no IAM.
-- Idempotência em tudo que é reentrega (SQS é at-least-once).
-- Testes automatizados para toda mudança; não reduzir cobertura (worker ~95%).
-- Ao entregar: arquivos COMPLETOS (sem `...`), caminho de cada arquivo, comandos de validação e checklist de critérios de aceite.
-- Seja econômico: mudanças mínimas e focadas; não reformatar código que não foi pedido.
+- Clean Code; strict typing (`mypy --strict` for Python, `go vet` for Go).
+- Explicit domain errors (dedicated types); no silent `except Exception`.
+- Structured JSON logs, always with `trace_id`.
+- No secrets in code (`.env` outside git; SSM on AWS). Least privilege in IAM.
+- Idempotency for anything that is redelivered (SQS is at-least-once).
+- Automated tests for every change; do not reduce coverage (worker ~95%).
+- When delivering: COMPLETE files (no `...`), the path of each file, validation commands, and an acceptance-criteria checklist.
+- Be economical: minimal, focused changes; do not reformat code that was not asked about.
 
-## Arquitetura
+## Architecture
 
 ```
 CLI (Go) ──HTTP──▶ Lambda Function URL (ingest, Python 3.12)
-                      │ grava jobs (DynamoDB) + enfileira (SQS)
+                      │ writes jobs (DynamoDB) + enqueues (SQS)
                       ▼
                   SQS (+DLQ, maxReceiveCount=3)
                       ▼
                   Worker Python 3.12 ──▶ demo-target (FastAPI, layouts v1/v2)
-                      │  extrai com seletores do DynamoDB `selectors`
-                      │  falhou? ▶ grafo LangGraph de healing ▶ LLMProvider
+                      │  extracts using selectors from DynamoDB `selectors`
+                      │  failed? ▶ LangGraph healing graph ▶ LLMProvider
                       ▼
                   DynamoDB (jobs, selectors) + CloudWatch Logs
 ```
 
-Estrutura:
+Structure:
 
 ```
-packages/contracts/{schemas,python,go}   contratos (JSON Schema → Pydantic v2 + structs Go), chaves Dynamo, métricas
+packages/contracts/{schemas,python,go}   contracts (JSON Schema → Pydantic v2 + Go structs), Dynamo keys, metrics
 services/ingest_lambda                   API (POST /jobs, GET /jobs/{id}, /events, /metrics/summary)
-services/worker                          consumer SQS, processor, healing (LangGraph), llm providers, observability
-services/demo_target                     FastAPI com layout v1/v2 (simula mudança de site)
+services/worker                          SQS consumer, processor, healing (LangGraph), llm providers, observability
+services/demo_target                     FastAPI with layout v1/v2 (simulates a site change)
 cli                                      Cobra + Bubbletea + Lipgloss
 infra/terraform/{modules,envs/{localstack,aws}}
 docs/{architecture,cost,metrics,guia-de-uso,linkedin}.md  +  docs/adr/0001..0009
 scripts/ (demo.sh, record_demo.sh)   docker-compose.yml   Makefile   tasks.ps1   .github/workflows
 ```
 
-### Contratos (schema_version "1.0")
+### Contracts (schema_version "1.0")
 `JobRequest`, `JobMessage` (job_id ULID, trace_id, attempt_hint), `JobRecord`
-(status `QUEUED|RUNNING|SUCCEEDED|HEALED|FAILED`, `version` para lock otimista), `JobEvent`,
-`SelectorRecord` (status `ACTIVE|SUSPECT|BROKEN|RETIRED`, fingerprint, confidence, contadores).
+(status `QUEUED|RUNNING|SUCCEEDED|HEALED|FAILED`, `version` for optimistic locking), `JobEvent`,
+`SelectorRecord` (status `ACTIVE|SUSPECT|BROKEN|RETIRED`, fingerprint, confidence, counters).
 
 DynamoDB:
-- `jobs`: PK=`JOB#<id>`, SK=`META` | `EVT#<ts>#<seq>`; idempotência em item `IDEM#<key>` (SK=META).
-- `selectors`: PK=`SEL#<domain>#<page_type>`, SK=`FIELD#<name>#V<6 dígitos>`.
+- `jobs`: PK=`JOB#<id>`, SK=`META` | `EVT#<ts>#<seq>`; idempotency in item `IDEM#<key>` (SK=META).
+- `selectors`: PK=`SEL#<domain>#<page_type>`, SK=`FIELD#<name>#V<6 digits>`.
 
-## O que já está implementado
+## What is already implemented
 
-- **Sprints 1–4 completas**: contracts, infra Terraform (localstack + aws), Lambda de ingestão, demo-target, worker completo, healing, CLI Go, docker-compose, demo, CI, docs, README EN/PT, material de LinkedIn.
-- **Ingest Lambda**: núcleo puro `IngestService` + adaptador fino da Function URL; `x-api-key` com `hmac.compare_digest`; idempotência em 2 camadas (item IDEM# + hash do pedido numa transação; compensação se o SQS falhar); métricas calculadas dos eventos (`selfheal_contracts.metrics.summarize`).
-- **Worker**: long polling SQS; lease com fencing (`attempts`) + heartbeat; `Action` enum (ACK/RETRY/DEAD_LETTER/POISON/DLQ/ABANDON); ciclo de vida de seletor em dois strikes (ACTIVE→SUSPECT→BROKEN); cache de seletor com fingerprint.
-- **Healing (LangGraph)**: `load_context → prune_dom → propose_selector → validate_selector → promote | retry | fail_terminal`; lock single-flight no DynamoDB; promoção via `TransactWriteItems`; validador determinístico no DOM completo; prompt com nonce (anti prompt-injection).
-- **LLM**: interface `LLMProvider` — Gemini Flash, Groq e `replay` (offline, determinístico, só conhece o layout v2; NÃO é IA; `LLM_PROVIDER=replay`).
-- **Demo**: `make demo` / `make demo-offline`; `scripts/demo.sh` reseta o estado (`make -s down` + remove tfstate localstack).
-- **Docs**: ADRs 0001–0009, `architecture.md`, `cost.md`, `metrics.md` (fórmulas), `guia-de-uso.md`, guia técnico de estudo (Claude Docs).
-- **Git**: `git_commits.sh` (15 commits convencionais) existe, mas o usuário optou por **um único "Initial commit"**.
-- **Tradução PT→EN de comentários/docstrings**: `packages/contracts` ✅ e `services/ingest_lambda` ✅ (AST idêntico, lint/test OK).
+- **Sprints 1–4 complete**: contracts, Terraform infra (localstack + aws), ingest Lambda, demo-target, full worker, healing, Go CLI, docker-compose, demo, CI, docs, README EN/PT, LinkedIn material.
+- **Ingest Lambda**: pure `IngestService` core + thin Function URL adapter; `x-api-key` checked with `hmac.compare_digest`; two-layer idempotency (IDEM# item + request hash in one transaction; compensation if SQS fails); metrics computed from events (`selfheal_contracts.metrics.summarize`).
+- **Worker**: SQS long polling; lease with fencing (`attempts`) + heartbeat; `Action` enum (ACK/RETRY/DEAD_LETTER/POISON/DLQ/ABANDON); two-strike selector lifecycle (ACTIVE→SUSPECT→BROKEN); selector cache with fingerprint.
+- **Healing (LangGraph)**: `load_context → prune_dom → propose_selector → validate_selector → promote | retry | fail_terminal`; single-flight lock in DynamoDB; promotion via `TransactWriteItems`; deterministic validator against the full DOM; prompt with nonce (anti prompt injection).
+- **LLM**: `LLMProvider` interface — Gemini Flash, Groq and `replay` (offline, deterministic, only knows layout v2; NOT AI; `LLM_PROVIDER=replay`).
+- **Demo**: `make demo` / `make demo-offline`; `scripts/demo.sh` resets state (`make -s down` + removes the localstack tfstate).
+- **Docs**: ADRs 0001–0009, `architecture.md`, `cost.md`, `metrics.md` (formulas), `guia-de-uso.md`, technical study guide (Claude Docs).
+- **Git**: `git_commits.sh` (15 conventional commits) exists, but the user opted for **a single "Initial commit"**.
+- **PT→EN translation of comments/docstrings**: `packages/contracts` ✅ and `services/ingest_lambda` ✅ (identical AST, lint/test OK).
 
-## Decisões-chave (ver `docs/adr/`)
+## Key decisions (see `docs/adr/`)
 
-- Fila + DLQ + visibilidade/heartbeat em vez de orquestrador pesado; reentrega tratada por idempotência e fencing.
-- Seletor novo só é promovido após validação determinística no DOM completo (LLM propõe, código decide).
-- `LLMProvider` como porta: troca de provedor sem tocar no grafo; `replay` permite CI/demo sem chave e sem rede.
-- Contratos em JSON Schema como fonte única → gerados para Python e Go (`make schemas-check` falha se divergir).
-- Métricas derivadas dos eventos (fonte única das fórmulas em `selfheal_contracts.metrics`).
-- Custo zero: LocalStack no dev; AWS Always Free no deploy; sem recursos pagos.
+- Queue + DLQ + visibility/heartbeat instead of a heavy orchestrator; redelivery handled by idempotency and fencing.
+- A new selector is promoted only after deterministic validation against the full DOM (the LLM proposes, code decides).
+- `LLMProvider` as a port: swap providers without touching the graph; `replay` enables CI/demo with no key and no network.
+- Contracts in JSON Schema as the single source → generated for Python and Go (`make schemas-check` fails if they diverge).
+- Metrics derived from events (single source of the formulas in `selfheal_contracts.metrics`).
+- Zero cost: LocalStack in dev; AWS Always Free on deploy; no paid resources.
 
-## Comandos
+## Commands
 
 ```
-make lint            # ruff + mypy --strict (Lambda e worker) + go vet
-make test            # todos os testes Python (+ contracts)
+make lint            # ruff + mypy --strict (Lambda and worker) + go vet
+make test            # all Python tests (+ contracts)
 make test-contracts | test-lambda | test-worker | test-go
-make cli-lint cli-test   # Go (precisa de rede para o proxy de módulos e golangci-lint)
-make tf-validate     # terraform validate (localstack e aws)
+make cli-lint cli-test   # Go (needs network for the module proxy and golangci-lint)
+make tf-validate     # terraform validate (localstack and aws)
 make demo | demo-offline | demo-record
-make -C cli tidy     # gera cli/go.sum (commitar)
+make -C cli tidy     # generates cli/go.sum (commit it)
 ```
 
-Rodar `make lint` e `make test` antes de qualquer entrega (ativar antes o venv: `. .venv/bin/activate`). Só rode `cli-*`/`tf-validate` se tocar em Go/infra.
+Run `make lint` and `make test` before any delivery (activate the venv first: `. .venv/bin/activate`). Only run `cli-*`/`tf-validate` if you touch Go/infra.
 
-## Convenção para tarefas de tradução (EN) — nível 1 concluído em 2026-12-16
+## Convention for translation tasks (EN) — level 1 completed on 2026-12-16
 
-Nível 1 = apenas **comentários e docstrings**; não alterar código, string literals, nomes, testes ou formatação.
-Nível 2 (strings visíveis: erros/logs/CLI) e nível 3 (prompt do LLM, mensagens do validador, nomes de eventos)
-**ficam em português de propósito**: o provider `replay` depende do prompt em PT (regex ``Campo: `name` ``).
+Level 1 = **comments and docstrings** only; do not change code, string literals, names, tests or formatting.
+Level 2 (visible strings: errors/logs/CLI) and level 3 (LLM prompt, validator messages, event names)
+**stay in Portuguese on purpose**: the `replay` provider depends on the PT prompt (regex ``Campo: `name` ``).
 
-Verificação obrigatória: hash da AST Python com docstrings neutralizadas (e AST Go sem comentários) idêntico
-antes/depois; depois `make lint` + `make test`.
+Mandatory verification: hash of the Python AST with docstrings neutralized (and the Go AST without comments) identical
+before/after; then `make lint` + `make test`.
 
-Ordem planejada:
+Planned order:
 1. `packages/contracts` ✅
-2. `services/ingest_lambda` ✅ (62 itens; AST/tokenize idênticos; lint OK; 55 testes, cobertura 98,19%)
-3. `services/worker` (exceto healing/llm) ✅ (33 arquivos; AST/tokenize idênticos; 501 testes; cobertura oscila 94,9–95,0% por linha de corrida em `healing/lock.py:89`)
-4. `services/worker` healing + llm ✅ (169 itens + `scripts/bench_pruning.py`; prompt/validador/eventos seguem em PT; 501 testes). Docstrings usadas como `--help` (`description=__doc__`) também foram traduzidas, como em `generate.py`.
-5. `services/demo_target` + `scripts/` ✅ (HTML v1/v2 intacto; `bash -n` OK; 15 testes, 100%)
-6. `cli/` (Go) ✅ (`main.go` + `internal/`, 174 comentários; hash de tokens sem comentários idêntico; vet/build/test OK)
-7. `infra/terraform` ✅ (somente linhas `#`; `description = "..."` intacto)
+2. `services/ingest_lambda` ✅ (62 items; AST/tokenize identical; lint OK; 55 tests, coverage 98.19%)
+3. `services/worker` (except healing/llm) ✅ (33 files; AST/tokenize identical; 501 tests; coverage fluctuates 94.9–95.0% due to a race on the line in `healing/lock.py:89`)
+4. `services/worker` healing + llm ✅ (169 items + `scripts/bench_pruning.py`; prompt/validator/events remain in PT; 501 tests). Docstrings used as `--help` (`description=__doc__`) were also translated, as in `generate.py`.
+5. `services/demo_target` + `scripts/` ✅ (HTML v1/v2 untouched; `bash -n` OK; 15 tests, 100%)
+6. `cli/` (Go) ✅ (`main.go` + `internal/`, 174 comments; token hash without comments identical; vet/build/test OK)
+7. `infra/terraform` ✅ (only `#` lines; `description = "..."` untouched)
 8. Makefile, tasks.ps1, docker-compose.yml, .env.example, `.github/workflows` ✅
 
-Ficaram em PT de propósito (texto visível): linhas `## ` dos Makefiles (`make help`), comentário no fim da receita do Makefile
-(make ecoa a linha), cabeçalho de `tasks.ps1` linhas 1–8 (`Show-Help` imprime).
+Left in PT on purpose (visible text): the `## ` lines in the Makefiles (`make help`), the comment at the end of a Makefile recipe
+(make echoes the line), the `tasks.ps1` header lines 1–8 (`Show-Help` prints them).
 
-## Próximos passos
+## Next steps
 
-1. ✅ Tradução nível 1 concluída (itens 1–8).
-   Pendências achadas: `terraform fmt` acusa `infra/terraform/envs/localstack/versions.tf` (pré-existente; faz `make tf-validate`
-   falhar antes do validate); `cli/` contém cópias soltas e divergentes do monorepo (`cli/services`, `cli/packages`, `cli/infra`,
-   `cli/scripts`, `cli/docs`, ...) — a CLI real é só `main.go`, `internal/`, `Makefile`, `go.mod/go.sum`, `dist/`.
-2. Rodar `make demo` real e preencher as métricas ⏳ do README (MTTR, tokens por promoção, taxa de sucesso, duração da demo).
-3. ✅ Total de testes do worker confirmado em 2026-12-16: 501 passando (5 deselecionados: browser/live_llm), cobertura 95,01%; README correto. Obs.: `README.pt-BR.md` não existe no repo (o README só está em EN).
-4. Trocar `YOUR_USERNAME` / `SEU_USUARIO` nos badges dos READMEs.
-5. `make -C cli tidy` e commitar `cli/go.sum`; validar `make cli-lint cli-test` localmente.
-6. Validar o build do Dockerfile do worker com o ajuste do Playwright (`libatomic1` + `python -m playwright install-deps chromium`).
-7. Publicar no GitHub (commit único), ativar CI, publicar o post de LinkedIn (`docs/linkedin.md`).
-8. Opcional: GIF da demo (`vhs` falhou no WSL; alternativa `asciinema` + `agg`).
+1. ✅ Level 1 translation completed (items 1–8).
+   Pending issues found: `terraform fmt` flags `infra/terraform/envs/localstack/versions.tf` (pre-existing; makes `make tf-validate`
+   fail before the validate step); `cli/` contains loose copies, divergent from the monorepo (`cli/services`, `cli/packages`, `cli/infra`,
+   `cli/scripts`, `cli/docs`, ...) — the real CLI is only `main.go`, `internal/`, `Makefile`, `go.mod/go.sum`, `dist/`.
+2. ✅ Real `make demo` (2026-12-17, `gemini-3.5-flash-lite`): SUCCEEDED → HEALED → CACHE_HIT; README metrics filled in
+   (MTTR 2.59 s mean / 3.36 s p95, ≈ 903 tokens per promotion, 100% success, 137 s total). Open: the demo is over its
+   120 s budget (offline replay: 116 s).
+3. ✅ Worker test total confirmed on 2026-12-16: 501 passing (5 deselected: browser/live_llm), coverage 95.01%; README correct. Note: `README.pt-BR.md` does not exist in the repo (the README is only in EN).
+4. `make -C cli tidy` and commit `cli/go.sum`; validate `make cli-lint cli-test` locally.
+5. Validate the worker Dockerfile build with the Playwright fix (`libatomic1` + `python -m playwright install-deps chromium`).
+6. Optional: demo GIF (`vhs` failed on WSL; alternative `asciinema` + `agg`).
 
-## Notas para o agente
+## Notes for the agent
 
-- O sandbox de onde o projeto veio não tinha Docker/LocalStack/`terraform apply`/LLM real — nada disso foi exercitado de ponta a ponta fora da máquina do usuário.
-- Não commitar `.env`, `.mypy_cache`, `__pycache__`, `cli/dist/`.
-- Ao editar arquivos "só de comentário", nunca reformatar; rodar a checagem de AST antes de entregar.
+- The sandbox the project came from had no Docker/LocalStack/`terraform apply`/real LLM — none of that was exercised end to end outside the user's machine.
+- Do not commit `.env`, `.mypy_cache`, `__pycache__`, `cli/dist/`.
+- When editing "comment-only" files, never reformat; run the AST check before delivering.
