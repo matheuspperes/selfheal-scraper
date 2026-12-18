@@ -32,14 +32,9 @@ def build_healer(
     """Healing only exists with an LLM provider (LLM_PROVIDER). Without it the worker behaves as in Sprint 2."""
     if provider is None:
         return None
-    graph = build_heal_graph(
-        HealDeps(
-            provider=provider,
-            promoter=SelectorPromoter(clients.dynamodb, settings.selectors_table, cache),
-            max_dom_chars=settings.heal_max_dom_chars,
-        )
-    )
-    return Healer(settings, cache, HealLock(clients.dynamodb, settings.selectors_table), graph)
+    promoter = SelectorPromoter(clients.dynamodb, settings.selectors_table, cache)
+    graph = build_heal_graph(HealDeps(provider=provider, promoter=promoter, max_dom_chars=settings.heal_max_dom_chars))
+    return Healer(settings, cache, HealLock(clients.dynamodb, settings.selectors_table), graph, promoter=promoter)
 
 
 def build_consumer(settings: Settings, env: Mapping[str, str], *, provider: LLMProvider | None = None) -> Consumer:

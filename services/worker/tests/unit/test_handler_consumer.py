@@ -235,7 +235,9 @@ def test_graceful_shutdown_waits_for_inflight_job(
     from dataclasses import replace
 
     recorder = Recorder(delay=1.0)
-    consumer = Consumer(replace(settings, wait_time_seconds=0), clients.sqs, recorder)
+    # a single slot: the recorder never deletes the message, so with free slots a redelivery could be picked up
+    # again before stop() (seen in CI with a newer moto), turning one in-flight job into several
+    consumer = Consumer(replace(settings, wait_time_seconds=0, max_concurrency=1), clients.sqs, recorder)
     send(clients, queues[0])
     thread = threading.Thread(target=consumer.run)
     thread.start()

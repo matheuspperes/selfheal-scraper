@@ -1,7 +1,8 @@
+from collections.abc import Iterator
 from decimal import Decimal
 
 import pytest
-from app import PRODUCTS, create_app, format_brl
+from app import PRODUCTS, ConfigError, create_app, format_brl
 from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 
@@ -118,3 +119,142 @@ def test_format_brl() -> None:
     assert format_brl(Decimal("1234567.5")) == "1.234.567,50"
     assert format_brl(Decimal("0.5")) == "0,50"
     assert format_brl(Decimal("999")) == "999,00"
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def rclient(clock: FakeClock) -> Iterator[TestClient]:
+    with TestClient(create_app("v1", clock)) as c:
+        yield c
+
+
+def layout_header(client: TestClient) -> str:
+    return client.get("/product/1").headers["x-layout-version"]
+
+
+def test_rotation_off_by_default(rclient: TestClient, clock: FakeClock) -> None:
+    assert rclient.get("/admin/rotation").json() == {
+        "every_s": 0,
+        "enabled": False,
+        "current": "v1",
+        "next_switch_in_s": None,
+    }
+    clock.now += 10_000
+    assert layout_header(rclient) == "v1"
+
+
+def test_rotation_flips_at_boundary_and_over_cycles(rclient: TestClient, clock: FakeClock) -> None:
+    assert rclient.post("/admin/rotation", json={"every_s": 60}).json() == {
+        "every_s": 60,
+        "enabled": True,
+        "current": "v1",
+        "next_switch_in_s": 60.0,
+    }
+    clock.now += 59.9
+    assert layout_header(rclient) == "v1"
+    clock.now += 0.1
+    assert layout_header(rclient) == "v2"
+    clock.now += 59.9
+    assert layout_header(rclient) == "v2"
+    clock.now += 0.1
+    assert layout_header(rclient) == "v1"
+    clock.now += 60 * 5
+    assert layout_header(rclient) == "v2"
+
+
+def test_rotation_header_matches_body_and_layout_endpoint(rclient: TestClient, clock: FakeClock) -> None:
+    rclient.post("/admin/rotation", json={"every_s": 10})
+    clock.now += 10
+    resp = rclient.get("/product/1")
+    assert resp.headers["x-layout-version"] == "v2"
+    assert BeautifulSoup(resp.text, "html.parser").select_one("h2[data-testid=name]") is not None
+    assert rclient.get("/admin/layout").json() == {"version": "v2"}
+    assert rclient.post("/admin/reset").json()["version"] == "v1"
+
+
+def test_rotation_snapshot_reports_effective_layout(rclient: TestClient, clock: FakeClock) -> None:
+    rclient.post("/admin/rotation", json={"every_s": 30})
+    clock.now += 45
+    assert rclient.get("/admin/rotation").json() == {
+        "every_s": 30,
+        "enabled": True,
+        "current": "v2",
+        "next_switch_in_s": 15.0,
+    }
+    app_state = rclient.app.state.demo  # type: ignore[attr-defined]
+    assert app_state.snapshot()["version"] == "v2"
+
+
+def test_rotation_starts_from_currently_served_layout(rclient: TestClient, clock: FakeClock) -> None:
+    rclient.post("/admin/layout", json={"version": "v2"})
+    rclient.post("/admin/rotation", json={"every_s": 20})
+    assert layout_header(rclient) == "v2"
+    clock.now += 20
+    assert layout_header(rclient) == "v1"
+
+
+def test_disabling_rotation_keeps_current_layout(rclient: TestClient, clock: FakeClock) -> None:
+    rclient.post("/admin/rotation", json={"every_s": 10})
+    clock.now += 10
+    assert rclient.post("/admin/rotation", json={"every_s": 0}).json()["enabled"] is False
+    clock.now += 10
+    assert layout_header(rclient) == "v2"
+
+
+def test_set_layout_during_rotation_restarts_clock(rclient: TestClient, clock: FakeClock) -> None:
+    rclient.post("/admin/rotation", json={"every_s": 60})
+    clock.now += 50
+    rclient.post("/admin/layout", json={"version": "v1"})
+    clock.now += 50  # would have flipped without the restart
+    assert layout_header(rclient) == "v1"
+    assert rclient.get("/admin/rotation").json()["next_switch_in_s"] == 10.0
+    clock.now += 10
+    assert layout_header(rclient) == "v2"
+
+
+def test_reset_disables_rotation(rclient: TestClient, clock: FakeClock) -> None:
+    rclient.post("/admin/rotation", json={"every_s": 10})
+    rclient.post("/admin/reset")
+    clock.now += 100
+    assert rclient.get("/admin/rotation").json()["enabled"] is False
+    assert layout_header(rclient) == "v1"
+
+
+@pytest.mark.parametrize(
+    "body", [{"every_s": 5}, {"every_s": 9}, {"every_s": 86401}, {"every_s": -1}, {}, {"every_s": 10, "x": 1}]
+)
+def test_rotation_validation(client: TestClient, body: dict[str, object]) -> None:
+    assert client.post("/admin/rotation", json=body).status_code == 422
+
+
+def test_rotation_accepts_limits(client: TestClient) -> None:
+    assert client.post("/admin/rotation", json={"every_s": 10}).status_code == 200
+    assert client.post("/admin/rotation", json={"every_s": 86400}).status_code == 200
+
+
+def test_rotation_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEMO_ROTATE_EVERY_S", "45")
+    with TestClient(create_app()) as c:
+        assert c.get("/admin/rotation").json()["every_s"] == 45
+    monkeypatch.delenv("DEMO_ROTATE_EVERY_S")
+    with TestClient(create_app()) as c:
+        assert c.get("/admin/rotation").json()["enabled"] is False
+
+
+@pytest.mark.parametrize("raw", ["abc", "5", "-3", "86401", "1.5", ""])
+def test_rotation_from_env_invalid_fails_fast(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    monkeypatch.setenv("DEMO_ROTATE_EVERY_S", raw)
+    with pytest.raises(ConfigError, match="DEMO_ROTATE_EVERY_S"):
+        create_app()

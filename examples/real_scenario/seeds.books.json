@@ -1,0 +1,5 @@
+[
+  {"domain": "books.toscrape.com", "page_type": "product_detail", "field": "title", "selector": "h1.product-title"},
+  {"domain": "books.toscrape.com", "page_type": "product_detail", "field": "price", "selector": "span.price"},
+  {"domain": "books.toscrape.com", "page_type": "product_detail", "field": "availability", "selector": "p.stock-status"}
+]

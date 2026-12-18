@@ -30,4 +30,4 @@ coverage.xml
 .vscode/
 .DS_Store
 Thumbs.db
-*Zone.Identifier
+*.Identifier

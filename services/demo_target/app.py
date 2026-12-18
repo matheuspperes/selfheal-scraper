@@ -4,8 +4,11 @@ It has NO authentication on the /admin endpoints: it is a lab target, expose it 
 or on the private docker-compose network.
 """
 
+import math
 import os
 import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -14,10 +17,23 @@ from typing import Final, Literal
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 TEMPLATES_DIR: Final = Path(__file__).parent / "templates"
 Layout = Literal["v1", "v2"]
+MAX_ROTATE_EVERY_S: Final = 86400
+MIN_ROTATE_EVERY_S: Final = 10
+
+
+class ConfigError(ValueError):
+    """Invalid startup configuration (fail fast)."""
+
+
+def validate_rotation_interval(every_s: int) -> int:
+    """Accept 0 (off) or MIN_ROTATE_EVERY_S..MAX_ROTATE_EVERY_S seconds."""
+    if every_s != 0 and not MIN_ROTATE_EVERY_S <= every_s <= MAX_ROTATE_EVERY_S:
+        raise ValueError(f"every_s deve ser 0 ou entre {MIN_ROTATE_EVERY_S} e {MAX_ROTATE_EVERY_S}")
+    return every_s
 
 
 @dataclass(frozen=True)
@@ -73,12 +89,25 @@ class ChaosBody(BaseModel):
     every_n: int = Field(default=2, ge=1, le=100, description="1 a cada N requisições a /product responde 503")
 
 
+class RotationBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    every_s: int = Field(ge=0, le=MAX_ROTATE_EVERY_S, description="0 desliga; senão alterna v1/v2 a cada N segundos")
+
+    @field_validator("every_s")
+    @classmethod
+    def _zero_or_min(cls, value: int) -> int:
+        return validate_rotation_interval(value)
+
+
 class DemoState:
     """Global target state (lock-protected; the server handles requests on several threads)."""
 
-    def __init__(self, layout: Layout = "v1") -> None:
+    def __init__(self, layout: Layout = "v1", clock: Callable[[], float] = time.monotonic) -> None:
         self._lock = threading.Lock()
-        self.layout: Layout = layout
+        self._clock = clock
+        self.layout: Layout = layout  # base layout; the effective one comes from current_layout()
+        self.rotate_every_s = 0
+        self._rotation_start = 0.0
         self.chaos_enabled = False
         self.chaos_every_n = 2
         self._counter = 0
@@ -86,10 +115,47 @@ class DemoState:
     def reset(self) -> None:
         with self._lock:
             self.layout, self.chaos_enabled, self.chaos_every_n, self._counter = "v1", False, 2, 0
+            self.rotate_every_s = 0
+
+    def _elapsed_cycles(self) -> int:
+        return math.floor((self._clock() - self._rotation_start) / self.rotate_every_s)
+
+    def _effective_layout(self) -> Layout:
+        """Caller must hold the lock."""
+        if self.rotate_every_s == 0 or self._elapsed_cycles() % 2 == 0:
+            return self.layout
+        return "v2" if self.layout == "v1" else "v1"
+
+    def current_layout(self) -> Layout:
+        with self._lock:
+            return self._effective_layout()
 
     def set_layout(self, layout: Layout) -> None:
+        """Sets the base layout; with rotation on, it also restarts the rotation clock."""
         with self._lock:
             self.layout = layout
+            self._rotation_start = self._clock()
+
+    def set_rotation(self, every_s: int) -> None:
+        """0 disables; otherwise rotation starts now from the layout currently being served."""
+        with self._lock:
+            self.layout = self._effective_layout()
+            self.rotate_every_s = every_s
+            self._rotation_start = self._clock()
+
+    def rotation_snapshot(self) -> dict[str, object]:
+        with self._lock:
+            enabled = self.rotate_every_s > 0
+            next_in: float | None = None
+            if enabled:
+                elapsed = self._clock() - self._rotation_start
+                next_in = (self._elapsed_cycles() + 1) * self.rotate_every_s - elapsed
+            return {
+                "every_s": self.rotate_every_s,
+                "enabled": enabled,
+                "current": self._effective_layout(),
+                "next_switch_in_s": next_in,
+            }
 
     def set_chaos(self, enabled: bool, every_n: int) -> None:
         with self._lock:
@@ -108,13 +174,27 @@ class DemoState:
 
     def snapshot(self) -> dict[str, object]:
         with self._lock:
-            return {"version": self.layout, "chaos": {"enabled": self.chaos_enabled, "every_n": self.chaos_every_n}}
+            chaos = {"enabled": self.chaos_enabled, "every_n": self.chaos_every_n}
+            return {"version": self._effective_layout(), "chaos": chaos}
 
 
-def create_app(initial_layout: Layout | None = None) -> FastAPI:
+def rotation_from_env() -> int:
+    """Reads DEMO_ROTATE_EVERY_S; garbage fails fast instead of being ignored."""
+    raw = os.environ.get("DEMO_ROTATE_EVERY_S", "0").strip()
+    try:
+        return validate_rotation_interval(int(raw))
+    except ValueError as exc:
+        raise ConfigError(
+            f"DEMO_ROTATE_EVERY_S invalid ({raw!r}): expected 0 or an integer "
+            f"{MIN_ROTATE_EVERY_S}..{MAX_ROTATE_EVERY_S}"
+        ) from exc
+
+
+def create_app(initial_layout: Layout | None = None, clock: Callable[[], float] = time.monotonic) -> FastAPI:
     env_layout = os.environ.get("DEMO_LAYOUT", "v1")
     layout: Layout = initial_layout or ("v2" if env_layout == "v2" else "v1")
-    state = DemoState(layout)
+    state = DemoState(layout, clock)
+    state.set_rotation(rotation_from_env())
     jinja = Environment(
         loader=FileSystemLoader(TEMPLATES_DIR),
         autoescape=select_autoescape(["html"]),
@@ -135,7 +215,7 @@ def create_app(initial_layout: Layout | None = None) -> FastAPI:
         item = PRODUCTS.get(product_id)
         if item is None:
             raise HTTPException(status_code=404, detail="produto não encontrado")
-        current = state.layout
+        current = state.current_layout()
         html = jinja.get_template(f"{current}/product.html").render(
             p=item,
             price=format_brl(item.price),
@@ -146,12 +226,12 @@ def create_app(initial_layout: Layout | None = None) -> FastAPI:
 
     @app.get("/admin/layout")
     def get_layout() -> dict[str, str]:
-        return {"version": state.layout}
+        return {"version": state.current_layout()}
 
     @app.post("/admin/layout")
     def set_layout(body: LayoutBody) -> dict[str, str]:
         state.set_layout(body.version)
-        return {"version": state.layout}
+        return {"version": state.current_layout()}
 
     @app.get("/admin/chaos")
     def get_chaos() -> dict[str, object]:
@@ -161,6 +241,15 @@ def create_app(initial_layout: Layout | None = None) -> FastAPI:
     def set_chaos(body: ChaosBody) -> dict[str, object]:
         state.set_chaos(body.enabled, body.every_n)
         return state.chaos_snapshot()
+
+    @app.get("/admin/rotation")
+    def get_rotation() -> dict[str, object]:
+        return state.rotation_snapshot()
+
+    @app.post("/admin/rotation")
+    def set_rotation(body: RotationBody) -> dict[str, object]:
+        state.set_rotation(body.every_s)
+        return state.rotation_snapshot()
 
     @app.post("/admin/reset")
     def reset() -> dict[str, object]:

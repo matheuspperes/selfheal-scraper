@@ -106,6 +106,20 @@ class SelectorCache:
         except (ClientError, BotoCoreError) as exc:
             raise TransientError(f"falha ao consultar seletores: {exc}", code="DYNAMODB_ERROR") from exc
 
+    def history(self, domain: str, page_type: str, field: str, *, limit: int = 10) -> list[SelectorRecord]:
+        """Newest `limit` versions of the field, any status (consistent read, no in-memory cache)."""
+        try:
+            response = self._table().query(
+                KeyConditionExpression=Key("PK").eq(selector_pk(domain, page_type))
+                & Key("SK").begins_with(f"FIELD#{field}#V"),
+                ScanIndexForward=False,  # newest version first
+                ConsistentRead=True,
+                Limit=limit,
+            )
+        except (ClientError, BotoCoreError) as exc:
+            raise TransientError(f"falha ao consultar histórico de seletores: {exc}", code="DYNAMODB_ERROR") from exc
+        return [_to_record(dict(item)) for item in response.get("Items", [])]
+
     # ------------------------------------------------------------------ counters / transitions
     def record_success(self, record: SelectorRecord) -> None:
         """success_count++, resets consecutive failures and SUSPECT -> ACTIVE (never resurrects BROKEN)."""

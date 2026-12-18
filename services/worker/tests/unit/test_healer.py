@@ -2,14 +2,24 @@
 
 import threading
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from selfheal_contracts import EventType, SelectorRecord
+from selfheal_contracts import (
+    EventType,
+    SelectorRecord,
+    SelectorSource,
+    SelectorStatus,
+    SelectorStrategy,
+    selector_pk,
+    selector_sk,
+)
+from selfheal_contracts.dynamo import to_dynamo
 from worker.aws import AwsClients
 from worker.cache.selector_cache import SelectorCache
 from worker.config import Settings
-from worker.errors import FieldFailure, HealExhaustedError, PermanentError, TransientError
+from worker.errors import FieldFailure, HealExhaustedError, PermanentError, PromotionConflictError, TransientError
 from worker.healing.lock import HealLock, LockKind
 from worker.healing.models import HealContext, SelectorProposal
 from worker.healing.promote import SelectorPromoter
@@ -278,3 +288,120 @@ def test_promotion_conflict_during_the_run_is_resolved_by_reusing_the_peers_sele
     assert healed.source == "deduped" and healed.record.selector == '[itemprop="price"]' and healed.record.version == 2
     assert types_of(rig, JOB_A)[-1] == "HEAL_DEDUPED" and "SELECTOR_PROMOTED" not in types_of(rig, JOB_A)
     assert rig.provider.call_count == 1
+
+
+# ------------------------------------------------------------------ reuse of older versions (layout rotation)
+V1_PRICE = "span.price"
+
+
+def put_history(
+    clients: AwsClients, version: int, selector: str, status: str, fingerprint: str | None
+) -> SelectorRecord:
+    """Writes a version straight into the `selectors` table (a history built by earlier rotations)."""
+    record = SelectorRecord(
+        domain="demo-target",
+        page_type="product_detail",
+        field="price",
+        version=version,
+        strategy=SelectorStrategy.CSS,
+        selector=selector,
+        status=SelectorStatus(status),
+        dom_fingerprint=fingerprint,
+        source=SelectorSource.LLM,
+        confidence=0.9,
+        created_at=datetime.now(UTC),
+    )
+    key = {"PK": selector_pk("demo-target", "product_detail"), "SK": selector_sk("price", version)}
+    clients.dynamodb().Table(SELECTORS).put_item(Item={**key, **to_dynamo(record.model_dump(mode="json"))})
+    return record
+
+
+def test_back_to_a_previous_layout_reuses_the_retired_selector_without_calling_the_ai(  # type: ignore[no-untyped-def]
+    clients, settings, cache, states, events
+) -> None:
+    rig = setup_rig(FakeProvider(proposal(PRICE_V2), proposal(V1_PRICE)), clients, settings, cache, states, events)
+    v1 = break_v1(cache)["price"]
+    to_v2 = rig.healer.heal(request(rig, JOB_A, html=V2, broken=v1))  # LLM #1: v1 -> v2 layout
+    to_v1 = rig.healer.heal(request(rig, JOB_B, html=V1, broken=to_v2.record))  # LLM #2: back to v1 (first time seen)
+    assert (to_v2.source, to_v1.source, rig.provider.call_count) == ("llm", "llm", 2)
+
+    back_to_v2 = rig.healer.heal(request(rig, JOB_C, html=V2, broken=to_v1.record))  # v2 layout seen before
+    assert back_to_v2.source == "reused" and rig.provider.call_count == 2  # <- no new AI call
+    assert back_to_v2.record.version == 4 and back_to_v2.record.selector == PRICE_V2  # new version, not re-activated
+    assert back_to_v2.record.status is SelectorStatus.ACTIVE
+    assert back_to_v2.record.dom_fingerprint == compute_fingerprint(V2)
+    assert (back_to_v2.tokens_in, back_to_v2.tokens_out) == (0, 0)
+    assert types_of(rig, JOB_C) == ["CACHE_HIT"]
+    hit = next(e for e in list_events(clients.dynamodb(), JOBS, JOB_C) if e.type is EventType.CACHE_HIT)
+    assert hit.payload["reason"] == "fingerprint_history" and hit.payload["version"] == 4
+
+    statuses = {r.version: r.status for r in cache.history("demo-target", "product_detail", "price")}
+    assert statuses[4] is SelectorStatus.ACTIVE and statuses[3] is SelectorStatus.RETIRED
+    assert statuses[2] is SelectorStatus.RETIRED  # the old item stays untouched
+    snapshot = rig.healer.metrics.snapshot()
+    assert snapshot["llm"] == 2 and snapshot["reused"] == 1
+
+
+def test_history_candidate_that_fails_validation_falls_through_to_the_llm(  # type: ignore[no-untyped-def]
+    clients, settings, cache, states, events
+) -> None:
+    rig = setup_rig(FakeProvider(proposal(PRICE_V2)), clients, settings, cache, states, events)
+    put_history(clients, 1, PRICE_V2, "RETIRED", "f" * 64)  # valid on the DOM but a different layout: ignored
+    put_history(clients, 2, ".gone", "RETIRED", compute_fingerprint(V2))  # same layout but does not validate
+    broken = put_history(clients, 3, V1_PRICE, "BROKEN", compute_fingerprint(V1))
+    healed = rig.healer.heal(request(rig, JOB_A, html=V2, broken=broken))
+    assert healed.source == "llm" and healed.record.version == 4 and rig.provider.call_count == 1
+
+
+def test_history_skips_the_failing_selector_and_records_without_fingerprint(  # type: ignore[no-untyped-def]
+    clients, settings, cache, states, events
+) -> None:
+    rig = setup_rig(FakeProvider(proposal(PRICE_V2)), clients, settings, cache, states, events)
+    put_history(clients, 1, PRICE_V2, "RETIRED", None)  # no fingerprint: ignored
+    put_history(clients, 2, PRICE_V2, "RETIRED", compute_fingerprint(V2))  # equals the failing selector: skipped
+    broken = put_history(clients, 3, PRICE_V2, "BROKEN", compute_fingerprint(V1))
+    healed = rig.healer.heal(request(rig, JOB_A, html=V2, broken=broken))
+    assert healed.source == "llm" and rig.provider.call_count == 1
+
+
+def test_history_reuse_is_disabled_with_allow_reuse_false(  # type: ignore[no-untyped-def]
+    clients, settings, cache, states, events
+) -> None:
+    rig = setup_rig(FakeProvider(proposal(PRICE_V2)), clients, settings, cache, states, events)
+    put_history(clients, 1, PRICE_V2, "RETIRED", compute_fingerprint(V2))
+    broken = put_history(clients, 2, V1_PRICE, "BROKEN", compute_fingerprint(V1))
+    forced = rig.healer.heal(request(rig, JOB_A, html=V2, broken=broken, allow_reuse=False))
+    assert forced.source == "llm" and rig.provider.call_count == 1
+
+
+def test_history_reuse_is_disabled_without_a_promoter(clients, settings, cache, states, events) -> None:  # type: ignore[no-untyped-def]
+    rig = setup_rig(FakeProvider(proposal(PRICE_V2)), clients, settings, cache, states, events)
+    put_history(clients, 1, PRICE_V2, "RETIRED", compute_fingerprint(V2))
+    broken = put_history(clients, 2, V1_PRICE, "BROKEN", compute_fingerprint(V1))
+    rig.healer._promoter = None  # healer assembled without a promoter
+    assert rig.healer.heal(request(rig, JOB_A, html=V2, broken=broken)).source == "llm"
+
+
+class RacingPromoter(SelectorPromoter):
+    """A peer promotes first (optionally) and then this promotion loses the race."""
+
+    def __init__(self, *args: Any, peer_promotes: bool, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.peer_promotes = peer_promotes
+
+    def promote_prior(self, domain, page_type, broken, prior, fingerprint):  # type: ignore[no-untyped-def]
+        if self.peer_promotes:
+            super().promote_prior(domain, page_type, broken, prior, fingerprint)
+        raise PromotionConflictError("perdeu a corrida")
+
+
+@pytest.mark.parametrize(("peer_promotes", "source", "calls"), [(True, "deduped", 0), (False, "llm", 1)])
+def test_history_promotion_conflict_adopts_the_peer_or_falls_back_to_the_llm(  # type: ignore[no-untyped-def]
+    clients, settings, cache, states, events, peer_promotes, source, calls
+) -> None:
+    rig = setup_rig(FakeProvider(proposal(PRICE_V2)), clients, settings, cache, states, events)
+    put_history(clients, 1, PRICE_V2, "RETIRED", compute_fingerprint(V2))
+    broken = put_history(clients, 2, V1_PRICE, "BROKEN", compute_fingerprint(V1))
+    rig.healer._promoter = RacingPromoter(clients.dynamodb, SELECTORS, cache, peer_promotes=peer_promotes)
+    healed = rig.healer.heal(request(rig, JOB_A, html=V2, broken=broken))
+    assert healed.source == source and rig.provider.call_count == calls
