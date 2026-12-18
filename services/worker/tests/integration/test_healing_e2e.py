@@ -18,7 +18,8 @@ def latest_selector(pipeline: Pipeline, field: str) -> dict[str, Any]:
     table = pipeline.clients.dynamodb().Table(SELECTORS)
     pk = f"SEL#{pipeline.demo.domain}#product_detail"
     items = table.query(KeyConditionExpression=Key("PK").eq(pk) & Key("SK").begins_with(f"FIELD#{field}#V"))["Items"]
-    return max(items, key=lambda i: int(i["version"]))
+    latest: dict[str, Any] = max(items, key=lambda i: int(i["version"]))
+    return latest
 
 
 @pytest.mark.parametrize("llm_provider", [FakeProvider(v2_router())], indirect=True)
