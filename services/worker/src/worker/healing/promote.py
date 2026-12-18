@@ -38,12 +38,50 @@ class SelectorPromoter:
         self._clock = clock
 
     def promote(self, ctx: HealContext, proposal: SelectorProposal, fingerprint: str) -> SelectorRecord:
-        field = ctx.field.name
-        latest = self._cache.latest(ctx.domain, ctx.page_type, field)
+        return self._write(
+            ctx.domain,
+            ctx.page_type,
+            ctx.field.name,
+            ctx.broken,
+            selector=proposal.selector.strip(),
+            strategy=SelectorStrategy.CSS,
+            confidence=proposal.confidence,
+            source=SelectorSource.LLM,
+            fingerprint=fingerprint,
+        )
+
+    def promote_prior(
+        self, domain: str, page_type: str, broken: SelectorRecord | None, prior: SelectorRecord, fingerprint: str
+    ) -> SelectorRecord:
+        """Promotes a selector from the field's history as a NEW version (never re-activates the old item)."""
+        return self._write(
+            domain,
+            page_type,
+            prior.field,
+            broken,
+            selector=prior.selector,
+            strategy=prior.strategy,
+            confidence=prior.confidence,
+            source=prior.source,
+            fingerprint=fingerprint,
+        )
+
+    def _write(
+        self,
+        domain: str,
+        page_type: str,
+        field: str,
+        broken: SelectorRecord | None,
+        *,
+        selector: str,
+        strategy: SelectorStrategy,
+        confidence: float,
+        source: SelectorSource,
+        fingerprint: str,
+    ) -> SelectorRecord:
+        latest = self._cache.latest(domain, page_type, field)
         peer_promoted = (
-            latest is not None
-            and latest.status in USABLE
-            and (ctx.broken is None or latest.version != ctx.broken.version)
+            latest is not None and latest.status in USABLE and (broken is None or latest.version != broken.version)
         )
         if peer_promoted:
             raise PromotionConflictError(
@@ -51,16 +89,16 @@ class SelectorPromoter:
             )
 
         record = SelectorRecord(
-            domain=ctx.domain,
-            page_type=ctx.page_type,
+            domain=domain,
+            page_type=page_type,
             field=field,
             version=(latest.version if latest else 0) + 1,
-            strategy=SelectorStrategy.CSS,
-            selector=proposal.selector.strip(),
+            strategy=strategy,
+            selector=selector,
             status=SelectorStatus.ACTIVE,
             dom_fingerprint=fingerprint,
-            source=SelectorSource.LLM,
-            confidence=proposal.confidence,
+            source=source,
+            confidence=confidence,
             created_at=self._clock(),
         )
         key = {"PK": selector_pk(record.domain, record.page_type), "SK": selector_sk(field, record.version)}
@@ -102,5 +140,5 @@ class SelectorPromoter:
         except BotoCoreError as exc:
             raise TransientError(f"falha ao promover seletor: {exc}", code="DYNAMODB_ERROR") from exc
         finally:
-            self._cache.invalidate(ctx.domain, ctx.page_type, field)
+            self._cache.invalidate(domain, page_type, field)
         return record

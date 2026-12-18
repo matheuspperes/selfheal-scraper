@@ -13,6 +13,11 @@
 - **Reuse rule in healing:** a selector is only reused if (a) it is newer than the broken one **or** has the same
   fingerprint, **and** (b) it **validates on the current DOM** (1 match, visible, correct type). Reuse emits
   `CACHE_HIT reason=healed_by_peer` — never an AI call.
+- **History reuse (layout rotation):** when the site goes back to a layout seen before, the leader (under the
+  single-flight lock, only if reuse is allowed) scans the field's last versions for one whose `dom_fingerprint` equals
+  the current page's (any status, skipping the failing selector; at most 5 distinct candidates). The first that
+  validates on the current DOM is re-promoted as a **new** version `V(n+1)` through the normal transactional promotion
+  — never re-activated in place. Emits `CACHE_HIT reason=fingerprint_history`, counts as `reused`, no AI call.
 - Atomic promotion (`TransactWriteItems`: Put `V(n+1)` + Update old → `RETIRED`) with a version condition; a conflict
   means another worker already healed, so we adopt its selector (`HEAL_DEDUPED`).
 

@@ -160,3 +160,20 @@ def test_event_payload_is_coerced_to_scalars_and_ttl_is_set(clients: AwsClients)
 def test_event_write_failure_never_raises(clients: AwsClients) -> None:
     writer = EventWriter(clients.dynamodb, "tabela-inexistente")
     JobEventLog(writer, "01JD8Z3Q5R7T9V1W2X3Y4Z5A6B", "a" * 32, 1).emit(EventType.JOB_STARTED)  # only logs
+
+
+def test_history_returns_newest_versions_first_with_any_status_and_respects_limit(ttl_cache: SelectorCache) -> None:
+    seed_selectors(ttl_cache)
+    for _ in range(3):
+        ttl_cache.seed(record_of(ttl_cache), force=True)
+    history = ttl_cache.history("demo-target", "product_detail", "price")
+    assert [r.version for r in history] == [4, 3, 2, 1]
+    assert [r.version for r in ttl_cache.history("demo-target", "product_detail", "price", limit=2)] == [4, 3]
+    assert ttl_cache.history("demo-target", "product_detail", "price_extra") == []  # no prefix bleed
+
+
+def test_history_errors_are_transient(clients: AwsClients) -> None:
+    broken = SelectorCache(clients.dynamodb, "tabela-inexistente")
+    with pytest.raises(TransientError) as exc:
+        broken.history("demo-target", "product_detail", "price")
+    assert exc.value.code == "DYNAMODB_ERROR"

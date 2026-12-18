@@ -30,6 +30,7 @@ from worker.errors import (
 from worker.healing.graph import run_heal_graph
 from worker.healing.lock import HealLock, LockKind
 from worker.healing.models import HealContext, HealResult
+from worker.healing.promote import SelectorPromoter
 from worker.healing.pruner import compute_fingerprint
 from worker.healing.validator import validate_selector
 from worker.llm.base import LLMPermanentError, LLMTransientError
@@ -38,6 +39,8 @@ from worker.observability.events import JobEventLog
 from worker.observability.metrics import HealMetrics
 
 log = get_logger()
+_HISTORY_FETCH = 10  # versions read from the history
+_HISTORY_MAX_CHECKED = 5  # distinct candidate selectors validated per heal
 Source = Literal["llm", "reused", "deduped"]
 
 
@@ -81,6 +84,7 @@ class Healer:
         monotonic: Callable[[], float] = time.monotonic,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         metrics: HealMetrics | None = None,
+        promoter: SelectorPromoter | None = None,
     ) -> None:
         self.metrics = metrics if metrics is not None else HealMetrics()
         self._s = settings
@@ -91,6 +95,7 @@ class Healer:
         self._sleep = sleep
         self._monotonic = monotonic
         self._clock = clock
+        self._promoter = promoter  # enables reuse of older versions by fingerprint (None = disabled)
         self._stats_lock = threading.Lock()
         self.llm_runs = 0  # graph runs (for metrics/diagnostics)
 
@@ -160,6 +165,25 @@ class Healer:
             return None
         return candidate
 
+    def _reuse_from_history(self, req: HealRequest, fingerprint: str) -> SelectorRecord | None:
+        """Back to a known layout: re-promotes (as a new version) an older selector validated on this fingerprint."""
+        if self._promoter is None:
+            return None
+        failing = req.failure.selector if req.failure else None
+        history = self._cache.history(req.domain, req.page_type, req.field.name, limit=_HISTORY_FETCH)
+        seen: set[str] = set()
+        for prior in history:
+            if prior.dom_fingerprint != fingerprint or prior.selector == failing or prior.selector in seen:
+                continue
+            seen.add(prior.selector)
+            if len(seen) > _HISTORY_MAX_CHECKED:
+                break
+            # same deterministic gate as any proposal: it must VALIDATE on the full current DOM
+            if not validate_selector(req.html, req.field, prior.selector, strategy=prior.strategy.value).ok:
+                continue
+            return self._promoter.promote_prior(req.domain, req.page_type, req.broken, prior, fingerprint)
+        return None
+
     @staticmethod
     def _emit_reuse(req: HealRequest, record: SelectorRecord, *, reason: str) -> None:
         req.events.emit(
@@ -181,6 +205,17 @@ class Healer:
                 if reused is not None:
                     self._emit_reuse(req, reused, reason="healed_by_peer")
                     return HealedField(field, reused, "reused")
+                try:
+                    from_history = self._reuse_from_history(req, fingerprint)
+                except PromotionConflictError:
+                    from_history = None  # a peer promoted first: re-check below
+                    reused = self._find_reusable(req, fingerprint)
+                    if reused is not None:
+                        req.events.emit(EventType.HEAL_DEDUPED, field=field, version=reused.version, waited_s=0.0)
+                        return HealedField(field, reused, "deduped")
+                if from_history is not None:
+                    self._emit_reuse(req, from_history, reason="fingerprint_history")
+                    return HealedField(field, from_history, "reused")
 
             ctx = HealContext(
                 job_id=req.job_id,

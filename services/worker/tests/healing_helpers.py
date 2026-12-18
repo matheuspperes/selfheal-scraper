@@ -108,7 +108,7 @@ def make_healer(
     promoter = SelectorPromoter(clients.dynamodb, SELECTORS, cache, clock=when)
     graph = build_heal_graph(HealDeps(provider, promoter, settings.heal_max_dom_chars))
     locks = HealLock(clients.dynamodb, SELECTORS, clock=when)
-    return Healer(settings, cache, locks, graph, sleep=sleep, monotonic=monotonic, clock=when)
+    return Healer(settings, cache, locks, graph, sleep=sleep, monotonic=monotonic, clock=when, promoter=promoter)
 
 
 def make_rig(
