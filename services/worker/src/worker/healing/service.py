@@ -57,6 +57,7 @@ class HealRequest:
     broken: SelectorRecord | None = None
     failure: FieldFailure | None = None
     allow_reuse: bool = True  # False on force_heal: the caller wants a new proposal from the LLM
+    mask: bool = False  # snapshot job: personal data is masked before it leaves the worker
 
 
 @dataclass(frozen=True)
@@ -228,6 +229,7 @@ class Healer:
                 events=req.events,
                 broken=req.broken,
                 failure=req.failure,
+                mask=req.mask,
                 heartbeat=lambda: self._locks.renew(domain, page_type, field, owner, self._s.heal_lock_lease_seconds),
             )
             with self._stats_lock:

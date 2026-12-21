@@ -32,6 +32,19 @@ flowchart LR
 | `LLMProvider` | swap Gemini/Groq/replay without touching the graph | ADR 0008 |
 | CLI | `run`, `watch`, `metrics`... via a typed API | ADR 0009 |
 
+**Snapshot mode.** Pages behind a login, a captcha or many clicks cannot be fetched by URL. With
+`render_mode: "snapshot"` the client's own automation, already on the page, sends its current HTML (gzip + base64) in
+`POST /jobs`. The Lambda stores it as a separate, short-lived item (`PK=JOB#<id>`, `SK=SNAPSHOT`, `ttl` = 1 h) in the same
+transaction as the job; the worker reads it instead of fetching the URL, runs the same extraction and healing, masks personal
+data before anything leaves the worker, and deletes the item when the job ends. The result carries the selector, never the
+values (`data = {}`). See [ADR 0010](adr/0010-snapshot-mode.md).
+
+**Python client.** `packages/client` (`selfheal_client`) is the client side of snapshot mode for a synchronous Playwright
+`Page`: it serializes a detached clone of the live DOM (content of `script`/`style`/`svg`/`noscript`/`template` emptied
+without removing the elements, `data:` URIs and password values blanked, elements hidden by CSS marked `aria-hidden` so the
+worker sees what the user sees), submits it, polls the job and checks on the live page that each selector matches exactly one
+element. `PageReader.text` wraps the everyday policy: try the current selector, heal once if it does not resolve, retry.
+
 ## 2. Healing sequence
 
 ```mermaid

@@ -1,5 +1,6 @@
 """API routing and use cases (independent of AWS Lambda; receives ApiRequest)."""
 
+import hashlib
 import json
 import re
 import uuid
@@ -16,9 +17,15 @@ from selfheal_contracts import (
     JobRecord,
     JobRequest,
     JobStatus,
+    JobSubmission,
+    RenderMode,
+    SnapshotError,
+    SnapshotTooLargeError,
+    decompress_html,
     is_ulid,
     new_ulid,
 )
+from selfheal_contracts.snapshot import MAX_COMPRESSED_BYTES, MAX_ENCODED_CHARS, decode_base64
 
 from app.auth import ApiKeyProvider, require_api_key
 from app.config import Settings
@@ -122,9 +129,11 @@ class IngestService:
     def _create_job(self, request: ApiRequest, trace_id: str) -> ApiResponse:
         payload = self._parse_body(request)
         try:
-            job_request = JobRequest.model_validate(payload)
+            submission = JobSubmission.model_validate(payload)
         except ValidationError as exc:
             raise ValidationFailed(_format_validation_errors(exc)) from exc
+        job_request = submission.to_request()
+        compressed, snapshot_sha256 = self._read_snapshot(submission)
 
         now = self._d.clock()
         candidate = JobRecord(
@@ -136,7 +145,9 @@ class IngestService:
             updated_at=now,
             version=1,
         )
-        stored, created = self._d.repo.create_job(candidate, request_hash(_hash_payload(job_request)))
+        stored, created = self._d.repo.create_job(
+            candidate, request_hash(_hash_payload(job_request, snapshot_sha256)), compressed
+        )
         body = stored.model_dump(mode="json")
         if not created:
             log.info("idempotent_replay", extra={"job_id": stored.job_id})
@@ -147,15 +158,15 @@ class IngestService:
             self._d.publisher.publish(message)
         except PublishError as exc:
             log.error("enqueue_failed", extra={"job_id": stored.job_id, "error": str(exc)})
-            self._compensate(stored, now)
+            self._compensate(stored, now, has_snapshot=compressed is not None)
             raise EnqueueFailed() from exc
 
         self._record_event(stored, EventType.JOB_ENQUEUED, now)
         return ApiResponse(202, body, {"location": f"/jobs/{stored.job_id}"})
 
-    def _compensate(self, job: JobRecord, now: datetime) -> None:
+    def _compensate(self, job: JobRecord, now: datetime, *, has_snapshot: bool = False) -> None:
         try:
-            self._d.repo.mark_enqueue_failed(job.job_id, job.request.idempotency_key, now)
+            self._d.repo.mark_enqueue_failed(job.job_id, job.request.idempotency_key, now, has_snapshot=has_snapshot)
         except RepositoryError:
             log.exception("compensation_failed", extra={"job_id": job.job_id})
             return
@@ -173,13 +184,39 @@ class IngestService:
             log.exception("event_write_failed", extra={"job_id": job.job_id, "event": type_.value})
 
     def _parse_body(self, request: ApiRequest) -> Any:
-        limit = self._d.settings.max_body_bytes
-        if len(request.body) > limit:
-            raise PayloadTooLarge(limit)
+        settings = self._d.settings
+        if len(request.body) > settings.max_body_bytes:
+            raise PayloadTooLarge(settings.max_body_bytes)
         try:
-            return json.loads(request.body)
+            payload = json.loads(request.body)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise BadRequest("INVALID_JSON", "corpo não é JSON válido") from exc
+        # Only snapshot requests (which carry a page) may exceed the limit that every other mode keeps.
+        plain_limit = min(settings.max_plain_body_bytes, settings.max_body_bytes)
+        if not _is_snapshot_payload(payload):
+            if len(request.body) > plain_limit:
+                raise PayloadTooLarge(plain_limit)
+        elif isinstance(encoded := payload.get("snapshot"), str) and len(encoded) > MAX_ENCODED_CHARS:
+            # over the limit, not malformed: 413 (the model's max_length would answer 422)
+            raise PayloadTooLarge(f"snapshot exceeds {MAX_COMPRESSED_BYTES} bytes once compressed")
+        return payload
+
+    @staticmethod
+    def _read_snapshot(submission: JobSubmission) -> tuple[bytes | None, str | None]:
+        """(compressed bytes to store, sha256 of the decompressed html) of a snapshot request; (None, None) otherwise.
+
+        Raises 413/422 without echoing any part of the payload.
+        """
+        if submission.snapshot is None:
+            return None, None
+        try:
+            compressed = decode_base64(submission.snapshot)
+            html = decompress_html(compressed)
+        except SnapshotTooLargeError as exc:
+            raise PayloadTooLarge(str(exc)) from exc
+        except SnapshotError as exc:
+            raise ValidationFailed([{"loc": "snapshot", "msg": str(exc), "type": "snapshot_invalid"}]) from exc
+        return compressed, hashlib.sha256(html.encode("utf-8")).hexdigest()
 
     # ------------------------------------------------------------------ GET
     def _get_job(self, job_id: str) -> ApiResponse:
@@ -224,10 +261,18 @@ def _format_validation_errors(exc: ValidationError) -> list[dict[str, Any]]:
     ]
 
 
-def _hash_payload(job_request: JobRequest) -> dict[str, Any]:
+def _is_snapshot_payload(payload: Any) -> bool:
+    target = payload.get("target") if isinstance(payload, dict) else None
+    return isinstance(target, dict) and target.get("render_mode") == RenderMode.SNAPSHOT.value
+
+
+def _hash_payload(job_request: JobRequest, snapshot_sha256: str | None = None) -> dict[str, Any]:
     """Request body for the idempotency hash.
 
     ``exclude_none`` keeps optional contract members that the client did not send (e.g. ``description``, ``expect``)
     out of the hash, so a request that does not use them hashes exactly as it did before they existed.
     """
-    return job_request.model_dump(mode="json", exclude_none=True)
+    body = job_request.model_dump(mode="json", exclude_none=True)
+    if snapshot_sha256 is not None:
+        body["snapshot_sha256"] = snapshot_sha256
+    return body

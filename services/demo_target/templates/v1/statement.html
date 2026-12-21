@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Extrato | Banco Demo</title>
+  <style>body{font-family:sans-serif;max-width:40rem;margin:2rem auto}.row,.item{display:flex;justify-content:space-between;padding:.4rem 0;border-bottom:1px solid #ddd}.v{font-weight:bold}</style>
+</head>
+<body>
+  <header><nav><a href="/account">Minha conta</a></nav></header>
+  <main>
+    <h1>Extrato</h1>
+    <section class="summary">
+      <div class="row"><span class="k">Limite</span><div class="v"><span class="c">R$</span> <span class="n">{{ limit }}</span></div></div>
+      <div class="row"><span class="k">Saldo</span><div class="v"><span class="c">R$</span> <span class="n">{{ balance }}</span></div></div>
+      <div class="row"><span class="k">Investimentos</span><div class="v"><span class="c">R$</span> <span class="n">{{ investments }}</span></div></div>
+    </section>
+    <h2>Parcelas</h2>
+    <ul class="list">
+      {% for i in s.installments %}
+      <li class="item"><span class="k">{{ i.label }} · vence em {{ i.due }}</span><div class="v"><span class="c">R$</span> <span class="n">{{ format_brl(i.amount) }}</span></div></li>
+      {% endfor %}
+    </ul>
+  </main>
+  <footer>Banco Demo © 2026 · dados fictícios</footer>
+</body>
+</html>

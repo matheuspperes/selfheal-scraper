@@ -33,8 +33,9 @@ class BadRequest(ApiError):
 
 
 class PayloadTooLarge(ApiError):
-    def __init__(self, limit: int) -> None:
-        super().__init__(413, "PAYLOAD_TOO_LARGE", f"corpo excede {limit} bytes")
+    def __init__(self, limit: int | str) -> None:
+        """``limit`` is a byte count, or a ready-made reason (snapshot limits, which never quote the payload)."""
+        super().__init__(413, "PAYLOAD_TOO_LARGE", f"corpo excede {limit} bytes" if isinstance(limit, int) else limit)
 
 
 class ValidationFailed(ApiError):

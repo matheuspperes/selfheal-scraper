@@ -24,7 +24,7 @@ the type and passes Pydantic validation (same function as the extractor) and app
 When the field sets `expect`, the text must also match `expect.pattern` (enforced by the extractor itself, which the validator
 calls) and `expect.near_text` must be the label next to the element (see section 6).
 
-### 3. Anti prompt-injection (`healing/prompts.py`, version `heal-v2`, prompt in English)
+### 3. Anti prompt-injection (`healing/prompts.py`, version `heal-v3`, prompt in English)
 DOM between delimiters with a random **nonce**; `<<<`/`>>>` inside the DOM are neutralized; explicit instructions to
 treat the DOM as data and answer with JSON only; comments/scripts/hidden elements are already gone after pruning; page quotes in the
 feedback are truncated and sanitized. The defense that really matters is validation: a selector that "obeys" the attack
@@ -60,8 +60,11 @@ Rule: **the description only guides the LLM; anything that must be true is check
 - `near_text` is checked by the validator only: on visible text, the label must be in the nearest text block that precedes
   the element inside the nearest ancestor with text outside it (or the nearest following block if nothing precedes it).
 - The description and expectations come from the API client: the prompt collapses them to one line, neutralizes `<<<`/`>>>`
-  and states they never override the security or output rules. Only a description that asks for an item by position may
-  use one short `:nth-child`/`:nth-of-type`.
+  and states they never override the security or output rules. One short `:nth-child`/`:nth-of-type` is allowed only when
+  the description asks for an item by position, or when the description/label identifies the element among repeated
+  siblings with identical tags and classes and no distinguishing attribute (prompt `heal-v3`; the `:nth` goes on the
+  repeated container). When a selector matches several elements, the validator feedback says which match (in document
+  order) passes visibility, `pattern` and `near_text` on its own, if exactly one does; it is only a hint.
 - Limits: position is **not** verified (the validator cannot know "second"); `near_text` is not re-checked on normal
   extractions, so a label that changes while the selector still matches is not noticed until healing runs; a label split across
   tags (`Sal<b>do</b>`) is not recognized. Punctuation-only blocks (`:`, `|`) and lone currency markers (`R$`) between label and

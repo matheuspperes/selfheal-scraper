@@ -20,6 +20,7 @@ from worker.llm.factory import LLMConfigError, build_provider
 from worker.logging_utils import get_logger
 from worker.observability.events import EventWriter
 from worker.processor import JobProcessor
+from worker.repo.snapshots import SnapshotStore
 from worker.repo.state import JobStateRepository
 from worker.scraper.fetcher import CompositeFetcher, HttpFetcher, PlaywrightRenderer
 
@@ -58,6 +59,7 @@ def build_consumer(settings: Settings, env: Mapping[str, str], *, provider: LLMP
         fetcher,
         EventWriter(clients.dynamodb, settings.jobs_table, event_ttl_days=settings.event_ttl_days),
         healer=build_healer(settings, clients, cache, llm),
+        snapshots=SnapshotStore(clients.dynamodb, settings.jobs_table),
     )
     return Consumer(settings, clients.sqs, MessageHandler(settings, clients.sqs, processor))
 

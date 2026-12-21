@@ -250,7 +250,7 @@ def test_system_prompt_scopes_description_and_allows_one_positional_selector() -
     system = build_system_prompt("n" * 16)
     assert "NEVER override the SECURITY" in system
     assert "ONLY when the field description asks for an item by its position" in system
-    assert "heal-v2" in system and "Campo" not in system and "NUNCA" not in system
+    assert "heal-v3" in system and "Campo" not in system and "NUNCA" not in system
 
 
 # ------------------------------------------------------------------ graph (fake provider)
@@ -286,6 +286,28 @@ def test_positional_field_accepts_a_short_nth_selector(clients, settings, cache,
     result = graph_run(rig, LIST_PAGE, spec)
     assert result.record is not None and result.record.selector == "#items li:nth-child(2)"
     assert "The second item of the list" in provider.calls[0].prompt
+
+
+def test_ambiguous_selector_feedback_leads_to_a_positional_selector_that_is_promoted(  # type: ignore[no-untyped-def]
+    clients, settings, cache, states, events
+) -> None:
+    page = (
+        "<body><main>"
+        '<section class="panel"><h3>Limite</h3><p class="value">R$ 5.000,00</p></section>'
+        '<section class="panel"><h3>Saldo</h3><p class="value">R$ 1.234,56</p></section>'
+        '<section class="panel"><h3>Outros</h3><p class="value">R$ 9,00</p></section>'
+        "</main></body>"
+    )
+    spec = field("saldo", "string", description="The balance row", pattern=r"R\$\s*\d", near_text="Saldo")
+    provider = FakeProvider(proposal(".panel .value"), proposal(".panel:nth-child(2) .value"))
+    rig = make_rig(clients, settings, cache, states, events, provider)
+    result = graph_run(rig, page, spec)
+    assert result.record is not None and result.record.selector == ".panel:nth-child(2) .value"
+    assert result.attempts == 2
+    second = provider.calls[1].prompt
+    assert "matched 3 elements; it must match EXACTLY 1" in second
+    assert 'match 2 of 3 (document order) is the one next to the label "Saldo"' in second
+    assert "on the repeated container" in second
 
 
 def test_deep_nth_selectors_are_still_rejected() -> None:

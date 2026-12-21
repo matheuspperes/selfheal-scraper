@@ -46,10 +46,20 @@ class HealDeps:
     max_dom_chars: int = 12_000
 
 
+def _near_text(field: FieldSpec) -> str | None:
+    return field.expect.near_text if field.expect is not None else None
+
+
 def _field_hints(field: FieldSpec) -> list[str]:
     """Texts the pruner must never drop: the field name and, when set, the label expected next to the value."""
-    near_text = field.expect.near_text if field.expect is not None else None
+    near_text = _near_text(field)
     return [field.name] if near_text is None else [field.name, near_text]
+
+
+def _label_hints(field: FieldSpec) -> list[str]:
+    """The label whose neighbourhood (where the value sits) the pruner must keep as well."""
+    near_text = _near_text(field)
+    return [] if near_text is None else [near_text]
 
 
 def route_after_validation(state: HealState) -> Literal["promote_selector", "propose_selector", "fail_terminal"]:
@@ -74,7 +84,13 @@ def build_heal_graph(deps: HealDeps) -> Any:
 
     def prune_node(state: HealState) -> dict[str, Any]:
         ctx = state["ctx"]
-        pruned = prune_dom(ctx.html, field_hints=_field_hints(ctx.field), max_chars=deps.max_dom_chars)
+        pruned = prune_dom(
+            ctx.html,
+            field_hints=_field_hints(ctx.field),
+            label_hints=_label_hints(ctx.field),
+            max_chars=deps.max_dom_chars,
+            mask=ctx.mask,
+        )
         ctx.events.emit(
             EventType.DOM_PRUNED,
             field=ctx.field.name,
@@ -100,6 +116,7 @@ def build_heal_graph(deps: HealDeps) -> Any:
             broken_selector=ctx.failure.selector if ctx.failure else (ctx.broken.selector if ctx.broken else None),
             failure_reason=ctx.failure.reason if ctx.failure else None,
             feedback=state["feedback"],
+            masked=ctx.mask,
         )
         payload: dict[str, Any] = {"field": ctx.field.name, "attempt": attempt, "prompt_version": PROMPT_VERSION}
         try:
@@ -158,7 +175,7 @@ def build_heal_graph(deps: HealDeps) -> Any:
                 "this selector was already tried and rejected; propose a different one", *earlier.reasons
             )
             if earlier is not None
-            else validate_selector(ctx.html, ctx.field, proposal.selector, strategy=proposal.strategy)
+            else validate_selector(ctx.html, ctx.field, proposal.selector, strategy=proposal.strategy, mask=ctx.mask)
         )
         ctx.events.emit(
             EventType.HEAL_VALIDATED,

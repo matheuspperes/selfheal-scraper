@@ -17,6 +17,8 @@ CLI (Go) ──HTTPS+x-api-key──▶ Lambda Function URL ──▶ SQS (+DLQ)
 packages/contracts/   JSON schemas (generated), Pydantic models, Go structs, valid/invalid examples
 services/ingest_lambda/   API (POST /jobs, GET /jobs/{id}[/events], GET /metrics/summary, GET /healthz)
 services/demo_target/     fictional store with v1/v2 layout, /admin/layout and /admin/chaos
+packages/client/        selfheal_client: snapshot-mode client for a Playwright page
+examples/                scenario scripts (real_scenario, authenticated_workflow)
 services/worker/          SQS consumer: state machine, fetcher, extractor, selector cache, events
 infra/terraform/          modules/{queue,storage,ingest_lambda,observability} + envs/{localstack,aws}
 docs/adr/                 architecture decisions
@@ -136,14 +138,96 @@ Both members are optional; requests without them behave exactly as before.
 Limits: the position of an item ("the second row") is not verified; `near_text` does not run on normal extractions, and
 a label split across tags (`Sal<b>do</b>`) is not recognized. `near_text` is a "contains" match, so `Saldo` also accepts the label `Saldo bloqueado`; use a more specific label or the pattern. See [ADR 0004](docs/adr/0004-healing-poda-validacao-single-flight.md).
 
+### Snapshot mode: pages behind a login, a captcha or many clicks
+
+The worker cannot open such pages by URL. If your own automation (Playwright, Selenium...) is already on the page, send its
+current HTML instead and keep going in your session with the selector you get back ([ADR 0010](docs/adr/0010-snapshot-mode.md)).
+
+```bash
+SNAPSHOT=$(gzip -c page.html | base64 -w0)      # base64(gzip(utf-8 html))
+curl -X POST "$SELFHEAL_API_URL/jobs" -H "x-api-key: $SELFHEAL_API_KEY" -H "content-type: application/json" -d @- <<JSON
+{"schema_version":"1.0","idempotency_key":"account-page-2026-12-21-01",
+ "target":{"url":"https://bank.example.com/account","domain":"bank.example.com","page_type":"account","render_mode":"snapshot"},
+ "extraction_spec":{"fields":[{"name":"balance","type":"decimal",
+   "description":"Current account balance, not the credit limit","expect":{"near_text":"Saldo"}}]},
+ "snapshot":"$SNAPSHOT"}
+JSON
+```
+
+- `snapshot` is required when `render_mode` is `snapshot` and rejected otherwise. Limits: 128 KiB compressed, 3 MiB
+  decompressed (413 beyond that); the request body may reach 256 KiB in this mode (64 KiB in the others). A malformed
+  snapshot (bad base64, not gzip, several gzip members, invalid UTF-8) is a 422. Errors never echo the HTML.
+- The job is processed like any other: the stored selector is tried first (the job can succeed with no AI call), and when it
+  fails the healing graph proposes a new one, validated on your full HTML. The result has `data: {}` plus `selectors_used`
+  and `healed_fields`: **read the value yourself on your own page** with `selectors_used[field]`.
+- The HTML is kept for at most one hour (a separate item, never returned by any endpoint) and deleted when the job ends.
+  `SNAPSHOT_UNAVAILABLE` means it was missing or expired; send a new job.
+- Idempotency compares the decompressed HTML: the same page compressed differently is a replay (200); another page under the
+  same `idempotency_key` is a 409.
+- **Strip secrets from `target.url`.** The URL is stored with the job and returned by `GET /jobs/{id}`: remove tokens and
+  session ids from its query string before sending it.
+- **Personal data.** Before the page reaches the LLM, digits become `9`, e-mail addresses become a placeholder and long
+  digit runs in ids are masked, in the page text and in value-like attributes; the same masking applies to page excerpts in
+  events, errors and logs. **Names and other free text are not masked**, and neither are `description`/`expect`, which are sent
+  as given. Check the LLM provider's data-use terms before using real personal data.
+- Not supported: content inside iframes and shadow DOM (send a document that contains the element). The CLI only offers
+  `http|browser`; snapshot jobs are sent through the API.
+
+#### Python client for Playwright (`packages/client`)
+
+`selfheal_client` does the client side of snapshot mode for a **synchronous Playwright `Page`**: it serializes the page,
+submits the job, waits for it and checks the answer on your live page. It depends on `httpx` and the contracts package;
+Playwright is only needed by you. Add `packages/client` and `packages/contracts/python` to `PYTHONPATH` (or install both).
+
+```python
+from selfheal_client import Field, SelfHealClient
+from selfheal_contracts import FieldType
+
+BALANCE = Field(
+    "balance",
+    ".summary .row:nth-child(2) .v",
+    FieldType.DECIMAL,  # the selector you use today
+    description="Current account balance, not the credit limit",
+    near_text="Saldo",
+    pattern=r"^R\$\s*[0-9.]+,[0-9]{2}$",
+)
+
+with SelfHealClient(api_url, api_key) as client:
+    reader = client.reader(page, domain="bank.example.com", page_type="statement")
+    balance = reader.text(BALANCE)  # tries the selector; if it does not resolve, heals once and retries
+    if reader.last_heal:  # HealOutcome: selectors, healed_fields, job_id, trace_id, elapsed_s
+        print("healed", reader.last_heal.job_id)
+```
+
+- `reader.text(field)` waits up to `wait_s` (2 s) for the selector to match **exactly one visible element** (so a slow page
+  is not taken for a breakage); if it does not, it calls `client.heal(...)` once and reads again. Healed selectors are
+  remembered in memory for that reader. With `pattern` set, a selector that still matches but reads the wrong value counts
+  as broken. `client.heal(page, domain=, page_type=, fields=[...], timeout_s=60)` is the lower-level call and never retries
+  a read.
+- The page is **not modified**: the client serializes a detached clone. Elements are kept (so `:nth-child` still matches) but
+  `script`/`style`/`svg`/`noscript`/`template` lose their content, `data:` URIs and password values are blanked, comments are
+  dropped, and elements hidden by a stylesheet are marked `aria-hidden` so the worker sees what the user sees.
+- The submitted URL has its query, fragment and userinfo removed. Each heal call uses a new idempotency key, reused by the HTTP
+  retries of that call. HTTP retries (3, exponential backoff) apply to 429, 5xx and connection errors only.
+- Errors (`selfheal_client.SelfHealError` subclasses) never contain page content or the key: `ConfigurationError`, `ApiError`,
+  `SnapshotTooLargeError`, `SnapshotCaptureError`, `HealTimeoutError`, `HealFailedError` (has the job's error `code`) and
+  `SelectorNotUsableError` (the selector failed on the live page). `repr(client)` hides the key.
+- **What `healed` means.** `healed_fields` lists the fields the LLM promoted a new selector for in that job. The selector
+  store is shared: if it already holds a selector that fits your page (a previous run, or another client), the job succeeds
+  with no LLM call, `healed_fields` is empty and you still get the selector in `selectors`.
+
+A complete runnable example, with a login: [examples/authenticated_workflow](../examples/authenticated_workflow/README.md)
+(`make scenario-auth`).
+
 ## Quality
 
 ```bash
-make test       # contracts (+drift), Lambda and worker (moto, coverage >= 85%), demo-target, Go contracts
+make test       # contracts (+drift), Lambda and worker (moto, coverage >= 85%), demo-target, client and examples (>= 90%), Go contracts
 make lint       # ruff, mypy --strict (Lambda and worker), go vet
 make test-integration             # worker end to end WITHOUT Docker (moto + demo-target in a thread): scenarios a–h
 make integration                  # SINGLE COMMAND on LocalStack: brings up compose, applies Terraform and runs the scenarios
 make test-worker-browser          # real Chromium (needs `playwright install chromium`)
+make test-client-browser | test-examples-browser   # the client against real pages; authenticated_workflow end to end
 make tf-validate
 make schemas    # regenerates the JSON Schemas after changing the Pydantic models
 ```

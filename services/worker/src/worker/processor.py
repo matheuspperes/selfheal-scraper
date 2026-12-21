@@ -8,11 +8,18 @@ Once the breakage is confirmed:
 * without a `Healer` (or with options.max_heal_attempts = 0) the job fails with SELECTOR_BROKEN (Sprint 2 behavior);
 * with a `Healer` the field is healed (cache-first -> single-flight -> LLM), the fetched page is re-extracted and
   the job ends HEALED; if healing is exhausted, it ends FAILED/HEAL_EXHAUSTED and the message is copied to the DLQ.
+
+Snapshot jobs (``render_mode=snapshot``): the page is the HTML the client sent, read once from its storage item instead
+of the network (no URL check, no confirmation delay: the HTML cannot change and the client already saw the breakage).
+Everything else (cached selector first, healing, lock, promotion, history reuse) is shared. Their result carries no
+values (``data = {}``: the client reads them on its own page), personal data is masked in everything that leaves the
+worker, and the snapshot is deleted once the job reaches ANY terminal state (kept while a retry is scheduled).
 """
 
 import math
 import re
 import time
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -26,6 +33,7 @@ from selfheal_contracts import (
     JobRecord,
     JobResult,
     JobStatus,
+    RenderMode,
     SelectorRecord,
     SelectorStatus,
 )
@@ -41,10 +49,12 @@ from worker.errors import (
     SelectorBrokenError,
     TransientError,
 )
+from worker.healing.masking import mask_text
 from worker.healing.service import HealedField, Healer, HealRequest
 from worker.heartbeat import Heartbeat
 from worker.logging_utils import get_logger, job_id_var, trace_id_var
 from worker.observability.events import EventWriter, JobEventLog
+from worker.repo.snapshots import SNAPSHOT_UNAVAILABLE, SnapshotStore
 from worker.repo.state import AcquireKind, JobStateRepository
 from worker.scraper.extractor import extract
 from worker.scraper.fetcher import FetchedPage, PageFetcher
@@ -84,6 +94,7 @@ class JobProcessor:
         events: EventWriter,
         *,
         healer: Healer | None = None,
+        snapshots: SnapshotStore | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -93,6 +104,7 @@ class JobProcessor:
         self._fetcher = fetcher
         self._events = events
         self._healer = healer
+        self._snapshots = snapshots
         self._sleep = sleep
         self._clock = clock
 
@@ -119,6 +131,7 @@ class JobProcessor:
                 EventType.DUPLICATE_IGNORED, status=job.status.value, receive_count=receive_count
             )
             log.info("duplicate_ignored", extra={"status": job.status.value})
+            self._discard_snapshot(job)  # an earlier delete may have failed
             return MessageOutcome(Action.ACK, reason="DUPLICATE")
         if acquired.kind is AcquireKind.HELD:
             delay = max(1, math.ceil(acquired.lease_remaining_s) + 1)
@@ -159,6 +172,7 @@ class JobProcessor:
     def _succeed(self, job: JobRecord, elog: JobEventLog, result: JobResult, started: float) -> MessageOutcome:
         status = JobStatus.HEALED if result.healed_fields else JobStatus.SUCCEEDED
         self._states.complete(job, status, result=result)
+        self._discard_snapshot(job)
         elog.emit(
             EventType.JOB_SUCCEEDED,
             status=status.value,
@@ -184,8 +198,14 @@ class JobProcessor:
             return self._fail(job, elog, error.code, str(error))
         if isinstance(error, TransientError):
             return self._on_transient(job, elog, error, receive_count)
-        log.error("unexpected_error", exc_info=error)
-        wrapped = TransientError(f"{type(error).__name__}: {error}", code="INTERNAL_ERROR")
+        detail = f"{type(error).__name__}: {error}"
+        if self._is_snapshot(job):  # an arbitrary exception message could quote page text: mask it, keep frames only
+            detail = mask_text(detail)
+            frames = "".join(traceback.format_tb(error.__traceback__)) if error is not None else ""
+            log.error("unexpected_error", extra={"detail": detail[:300], "frames": frames})
+        else:
+            log.error("unexpected_error", exc_info=error)
+        wrapped = TransientError(detail, code="INTERNAL_ERROR")
         return self._on_transient(job, elog, wrapped, receive_count)
 
     def _fail(
@@ -195,6 +215,7 @@ class JobProcessor:
         self._states.complete(
             job, JobStatus.FAILED, error=JobError(code=code, message=message[:1000], retryable=retryable)
         )
+        self._discard_snapshot(job)
         elog.emit(EventType.JOB_FAILED, code=code, retryable=retryable, attempts=job.attempts)
         log.warning("job_failed", extra={"code": code, "detail": message[:300]})
         return MessageOutcome(Action.ACK, reason=code)
@@ -228,6 +249,25 @@ class JobProcessor:
         log.warning("retry_scheduled", extra={"delay_s": delay, "reason": error.code})
         return MessageOutcome(Action.RETRY, delay_s=delay, reason=error.code)
 
+    # ------------------------------------------------------------------ snapshot
+    @staticmethod
+    def _is_snapshot(job: JobRecord) -> bool:
+        return job.request.target.render_mode is RenderMode.SNAPSHOT
+
+    def _load_snapshot(self, job: JobRecord) -> str:
+        if self._snapshots is None:
+            raise PermanentError("snapshot storage is not configured in this worker", code=SNAPSHOT_UNAVAILABLE)
+        return self._snapshots.load(job.job_id)
+
+    def _discard_snapshot(self, job: JobRecord) -> None:
+        """Deletes the job's snapshot after a terminal state; a failure never changes the outcome (TTL backstop)."""
+        if self._snapshots is None or not self._is_snapshot(job):
+            return
+        try:
+            self._snapshots.delete(job.job_id)
+        except TransientError as exc:
+            log.warning("snapshot_delete_failed", extra={"code": exc.code})
+
     # ------------------------------------------------------------------ extraction
     def _execute(self, job: JobRecord, elog: JobEventLog) -> JobResult:
         target = job.request.target
@@ -255,8 +295,16 @@ class JobProcessor:
         healed: dict[str, HealedField] = {}
         timeout = float(options.timeout_s)
 
+        snapshot = self._is_snapshot(job)
+        snapshot_page: FetchedPage | None = None
+
         def fetch() -> FetchedPage:
-            return self._fetcher.fetch(target.url, target.render_mode.value, timeout)
+            nonlocal snapshot_page
+            if not snapshot:
+                return self._fetcher.fetch(target.url, target.render_mode.value, timeout)
+            if snapshot_page is None:  # loaded once: the HTML cannot change between attempts
+                snapshot_page = FetchedPage(self._load_snapshot(job), 200, target.url, 0)
+            return snapshot_page
 
         def heal(html: str, failures: list[FieldFailure], *, allow_reuse: bool = True) -> None:
             for name, result in self._heal_fields(job, elog, html, failures, records, allow_reuse).items():
@@ -287,14 +335,15 @@ class JobProcessor:
         for attempt in (1, 2):
             current = page if page is not None and attempt == 1 else fetch()
             try:
-                outcome = extract(current.html, spec, self._selectors(records))
+                outcome = extract(current.html, spec, self._selectors(records), mask=snapshot)
             except SelectorBrokenError as exc:
                 statuses = {
                     f.field: self._cache.record_failure(records[f.field])
                     for f in exc.failures
                     if f.field in records and f.field not in healed
                 }
-                confirmed = all(s is SelectorStatus.BROKEN for s in statuses.values())
+                # a snapshot is final: the client already saw the breakage and the HTML cannot change
+                confirmed = snapshot or all(s is SelectorStatus.BROKEN for s in statuses.values())
                 if attempt < 2 and not confirmed:
                     log.info("selector_suspect_refetching", extra={"fields": sorted(statuses)})
                     self._sleep(self._s.confirm_delay_seconds)
@@ -307,7 +356,7 @@ class JobProcessor:
                     raise HealExhaustedError(exc.failures[0].field, f"extração falhou após o healing: {exc}") from exc
                 heal(current.html, pending)
                 try:
-                    outcome = extract(current.html, spec, self._selectors(records))
+                    outcome = extract(current.html, spec, self._selectors(records), mask=snapshot)
                 except SelectorBrokenError as again:
                     raise HealExhaustedError(
                         again.failures[0].field if again.failures else "?", f"extração falhou após o healing: {again}"
@@ -315,7 +364,11 @@ class JobProcessor:
             for name in outcome.selectors_used:
                 if name in records:
                     self._cache.record_success(records[name])
-            return JobResult(data=outcome.data, selectors_used=outcome.selectors_used, healed_fields=sorted(healed))
+            return JobResult(
+                data={} if snapshot else outcome.data,  # the client reads the values on its own page
+                selectors_used=outcome.selectors_used,
+                healed_fields=sorted(healed),
+            )
         raise SelectorBrokenError([])  # unreachable: the loop always returns or raises
 
     @staticmethod
@@ -351,6 +404,7 @@ class JobProcessor:
                     broken=records.get(failure.field),
                     failure=failure,
                     allow_reuse=allow_reuse,
+                    mask=self._is_snapshot(job),
                 )
             )
         return out

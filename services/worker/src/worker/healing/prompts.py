@@ -18,7 +18,7 @@ from selfheal_contracts import FieldSpec
 
 from worker.healing.models import AttemptFeedback
 
-PROMPT_VERSION = "heal-v2"
+PROMPT_VERSION = "heal-v3"
 
 _TYPE_HELP = {
     "string": "text",
@@ -26,6 +26,12 @@ _TYPE_HELP = {
     "decimal": "decimal number (e.g. a price, with or without a currency symbol)",
     "boolean": "yes/no value (e.g. availability/stock)",
 }
+
+
+_MASKED_NOTE = (
+    "Note: personal data in the page was masked (every digit is shown as 9, e-mail addresses as a placeholder). "
+    "Never build a selector from those masked values."
+)
 
 
 def new_nonce() -> str:
@@ -55,6 +61,10 @@ SELECTOR RULES
   selectors that depend on the text/value, comma-separated lists and the html/body elements.
 - Exception: ONLY when the field description asks for an item by its position (e.g. "the second item of the list"),
   you may use ONE short :nth-child/:nth-of-type, in a selector of at most 3 levels.
+- Also allowed (same limit): when the description or the label identifies the element among repeated siblings that
+  have the same tags and classes and no distinguishing attribute. A stable attribute is still preferred whenever one
+  exists. Put the :nth on the repeated container (e.g. `.panel:nth-child(3) .value`). A selector cannot test the
+  label's text (no :contains), and :has(...) cannot tell equal siblings apart.
 - Use CSS only (strategy = "css").
 
 FIELD DESCRIPTION AND EXPECTATIONS
@@ -103,6 +113,7 @@ def build_user_prompt(
     broken_selector: str | None,
     failure_reason: str | None,
     feedback: list[AttemptFeedback],
+    masked: bool = False,
 ) -> str:
     broken = ""
     if broken_selector:
@@ -111,9 +122,10 @@ def build_user_prompt(
         )
     required = "required" if field.required else "optional"
     extra = "".join(f"\n{line}" for line in _expectation_lines(field))
+    note = f"\n{_MASKED_NOTE}" if masked else ""
     return (
         f"Field: `{field.name}` — type {field.type.value} ({_TYPE_HELP.get(field.type.value, field.type.value)}), "
-        f"{required}.{extra}\nSite: {domain} | page type: {page_type}{broken}{_feedback_block(feedback)}\n\n"
+        f"{required}.{extra}\nSite: {domain} | page type: {page_type}{broken}{note}{_feedback_block(feedback)}\n\n"
         f"<<<DOM:{nonce}>>>\n{neutralize(dom)}\n<<<END_DOM:{nonce}>>>\n\n"
         'Answer only with the JSON: {"selector": ..., "strategy": "css", "rationale": ..., "confidence": 0..1}'
     )

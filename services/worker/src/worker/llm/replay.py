@@ -1,4 +1,4 @@
-"""OFFLINE provider for the demo: returns recorded selectors for the demo-target's v2 layout.
+"""OFFLINE provider for the demo: recorded selectors for the demo-target's v2 layouts (product and statement).
 
 NOT AI: it is a fixed table that makes `make demo-offline` deterministic, with no key and no network. It proves the
 flow (break -> prune -> proposal -> validation -> promotion -> cache), not a model's quality. The token/latency
@@ -18,6 +18,11 @@ DEMO_V2_SELECTORS: Mapping[str, str] = MappingProxyType(
         "title": '[data-testid="name"]',
         "price": '[data-testid="price"]',
         "in_stock": '[data-testid="availability"]',
+        # /account/statement (layout v2), the authenticated workflow example: the values sit in `.amt` wrappers
+        "balance": ".cards .card:nth-child(2) .amt",
+        "credit_limit": ".cards .card:nth-child(1) .amt",
+        "investments": ".cards .card:nth-child(3) .amt",
+        "second_installment": ".inst li:nth-child(2) .amt",
     }
 )
 _FIELD = re.compile(r"Field: `(\w+)`")

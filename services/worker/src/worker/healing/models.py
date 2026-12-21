@@ -46,6 +46,7 @@ class HealContext:
     broken: SelectorRecord | None = None
     failure: FieldFailure | None = None
     heartbeat: Callable[[], None] = lambda: None
+    mask: bool = False  # snapshot job: mask personal data in everything that leaves the worker (prompt, events)
 
 
 @dataclass(frozen=True)

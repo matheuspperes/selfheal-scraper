@@ -16,6 +16,7 @@ from selfheal_contracts.models import (
     JobMessage,
     JobRecord,
     JobRequest,
+    JobSubmission,
     SelectorRecord,
 )
 
@@ -23,6 +24,7 @@ DIALECT = "https://json-schema.org/draft/2020-12/schema"
 ID_BASE = "https://selfheal.dev/schemas/"
 MODELS: dict[str, type[BaseModel]] = {
     "job_request": JobRequest,
+    "job_submission": JobSubmission,
     "job_message": JobMessage,
     "job_record": JobRecord,
     "job_event": JobEvent,

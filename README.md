@@ -102,6 +102,7 @@ Formulas and definitions: [docs/metrics.md](docs/metrics.md).
 Cost: [docs/cost.md](docs/cost.md) explains why it is R$ 0 and how to stay within the free tier (including the warning
 that DynamoDB *on-demand* is not Always Free). API, worker and CLI reference: [docs/guia-de-uso.md](docs/guia-de-uso.md).
 Long-running scenarios (rotating layout, real practice site): [examples/real_scenario/README.md](examples/real_scenario/README.md).
+Healing behind a login, in the same Playwright session: [examples/authenticated_workflow/README.md](examples/authenticated_workflow/README.md).
 
 ## What I would do in production
 

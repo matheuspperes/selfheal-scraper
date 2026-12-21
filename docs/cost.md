@@ -46,7 +46,7 @@ credits can mask a cost that will show up later. Design for Always Free, not for
 2. **`terraform plan` before applying** (`make tf-aws-plan`): check that only the resources in the table above exist.
 3. **No paid resources by default:** no NAT Gateway, ALB, Fargate/EC2, X-Ray or own KMS CMK in Terraform.
 4. **Lambda concurrency cap:** set `lambda_reserved_concurrency` in the `aws` env (default `null` = no cap) to limit the account in case of URL abuse; the API
-   requires `x-api-key` (constant-time comparison) and limits the body (`max_body_bytes`).
+   requires `x-api-key` (constant-time comparison) and limits the body (`max_body_bytes`: 256 KiB, of which only `snapshot` requests may use more than 64 KiB).
 5. **Short log retention** (7 days) and queue messages (4 days; DLQ 14 days).
 6. **Local worker:** it is the piece that would "cost" on Fargate; keeping it out of the cloud keeps the R$ 0.
 7. **Routine:** `terraform destroy` at the end of an AWS demo session; `make down` on LocalStack.

@@ -145,7 +145,8 @@
     "RenderMode": {
       "enum": [
         "http",
-        "browser"
+        "browser",
+        "snapshot"
       ],
       "title": "RenderMode",
       "type": "string"

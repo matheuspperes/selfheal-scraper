@@ -20,6 +20,7 @@ from pydantic import (
     model_validator,
 )
 
+from selfheal_contracts.snapshot import MAX_ENCODED_CHARS
 from selfheal_contracts.textmatch import check_pattern
 from selfheal_contracts.ulid import ULID_PATTERN
 
@@ -66,6 +67,7 @@ class FieldType(StrEnum):
 class RenderMode(StrEnum):
     HTTP = "http"
     BROWSER = "browser"
+    SNAPSHOT = "snapshot"  # the client sends the page HTML itself (see JobSubmission)
 
 
 class JobStatus(StrEnum):
@@ -190,6 +192,31 @@ class JobRequest(ContractModel):
     target: Target
     extraction_spec: ExtractionSpec
     options: JobOptions = JobOptions()
+
+
+class JobSubmission(JobRequest):
+    """Body of ``POST /jobs``: a :class:`JobRequest` plus, in snapshot mode, the page HTML.
+
+    ``snapshot`` is ``base64(gzip(html))`` (see ``selfheal_contracts.snapshot``). It is required exactly when
+    ``target.render_mode`` is ``snapshot`` and forbidden otherwise. It is deliberately NOT part of ``JobRequest``:
+    the request is stored in ``JobRecord.request`` and returned by ``GET /jobs/{id}``, while the HTML is kept apart,
+    short-lived, and never returned. The size limits and the encoding are enforced by the snapshot helpers.
+    """
+
+    snapshot: Annotated[str, Field(min_length=1, max_length=MAX_ENCODED_CHARS)] | None = None
+
+    @model_validator(mode="after")
+    def _snapshot_matches_mode(self) -> Self:
+        snapshot_mode = self.target.render_mode is RenderMode.SNAPSHOT
+        if snapshot_mode and self.snapshot is None:
+            raise ValueError("snapshot is required when render_mode is 'snapshot'")
+        if not snapshot_mode and self.snapshot is not None:
+            raise ValueError("snapshot is only allowed when render_mode is 'snapshot'")
+        return self
+
+    def to_request(self) -> JobRequest:
+        """The plain request that gets stored (without the HTML)."""
+        return JobRequest(**{name: getattr(self, name) for name in JobRequest.model_fields})
 
 
 # --------------------------------------------------------------------------- JobMessage

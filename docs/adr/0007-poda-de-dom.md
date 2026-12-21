@@ -9,8 +9,16 @@
 1. removes `script/style/svg/iframe/head/...`, comments, tracking attributes and hidden elements;
 2. keeps only attributes useful for selectors (`id`, `class`, `name`, `data-testid`, `aria-*`, `role`, `itemprop`...);
 3. collapses whitespace, truncates long texts, discards subtrees without text and collapses repeated lists;
-4. respects a budget (`HEAL_MAX_DOM_CHARS`, 12,000) and a maximum depth;
-5. **protects** nodes whose text/attributes match `field_hints` (the field name): they are never removed, truncated or flattened.
+4. respects a budget (`HEAL_MAX_DOM_CHARS`, 12,000 characters) and a maximum depth. The budget applies to *unprotected*
+   content: protected nodes (below) are never dropped, so the output can exceed it when many of them match;
+5. **protects** nodes whose text/attributes match `field_hints` (the field name and the `expect.near_text` label): they are
+   never removed, truncated or flattened;
+6. with `expect.near_text`, also protects the label's **neighbourhood**, because the value sits next to the label and not
+   inside it: the content inside the label's element and the adjacent siblings in the smallest enclosing element that has other
+   text (dl, table row, flat spans, a card with a separate `R$` span, label after the value). This is capped (a quarter of
+   the budget overall, 500 characters per label match), so a label repeated many times or a huge container cannot defeat
+   the size limit. Without `near_text` the output is unchanged;
+7. optionally **masks** personal data in the rendered DOM (snapshot jobs only, see [ADR 0010](0010-snapshot-mode.md)).
 
 The pruned DOM only feeds the **proposal**. **Validation is always on the full DOM**, so aggressive pruning at worst lowers the
 hit rate, never correctness. The content goes between delimiters with a *nonce* and is neutralized

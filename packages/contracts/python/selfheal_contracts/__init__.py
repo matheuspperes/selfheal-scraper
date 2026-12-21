@@ -5,6 +5,7 @@ from selfheal_contracts.keys import (
     job_pk,
     selector_pk,
     selector_sk,
+    snapshot_key,
 )
 from selfheal_contracts.models import (
     SCHEMA_VERSION,
@@ -21,6 +22,7 @@ from selfheal_contracts.models import (
     JobRequest,
     JobResult,
     JobStatus,
+    JobSubmission,
     RenderMode,
     SelectorRecord,
     SelectorSource,
@@ -28,10 +30,23 @@ from selfheal_contracts.models import (
     SelectorStrategy,
     Target,
 )
+from selfheal_contracts.snapshot import (
+    MAX_COMPRESSED_BYTES,
+    MAX_DECOMPRESSED_BYTES,
+    SnapshotError,
+    SnapshotFormatError,
+    SnapshotTooLargeError,
+    compress_html,
+    decode_snapshot,
+    decompress_html,
+    encode_snapshot,
+)
 from selfheal_contracts.textmatch import InvalidPatternError, check_pattern, matches_pattern
 from selfheal_contracts.ulid import is_ulid, new_ulid
 
 __all__ = [
+    "MAX_COMPRESSED_BYTES",
+    "MAX_DECOMPRESSED_BYTES",
     "SCHEMA_VERSION",
     "EventType",
     "ExtractionSpec",
@@ -47,13 +62,21 @@ __all__ = [
     "JobRequest",
     "JobResult",
     "JobStatus",
+    "JobSubmission",
     "RenderMode",
     "SelectorRecord",
     "SelectorSource",
     "SelectorStatus",
     "SelectorStrategy",
+    "SnapshotError",
+    "SnapshotFormatError",
+    "SnapshotTooLargeError",
     "Target",
     "check_pattern",
+    "compress_html",
+    "decode_snapshot",
+    "decompress_html",
+    "encode_snapshot",
     "event_sk",
     "format_ts",
     "idem_pk",
@@ -63,4 +86,5 @@ __all__ = [
     "new_ulid",
     "selector_pk",
     "selector_sk",
+    "snapshot_key",
 ]

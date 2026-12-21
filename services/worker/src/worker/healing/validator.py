@@ -16,10 +16,11 @@ from dataclasses import dataclass
 
 from bs4 import BeautifulSoup
 from bs4.element import NavigableString, PageElement, Tag
-from selfheal_contracts import ExtractionSpec, FieldSpec
+from selfheal_contracts import ExtractionSpec, FieldSpec, matches_pattern
 
 from worker.errors import SelectorBrokenError
 from worker.healing.heuristics import is_hash_like
+from worker.healing.masking import mask_text
 from worker.healing.pruner import REMOVED_TAGS, is_hidden
 from worker.scraper.converters import CURRENCY, normalize_text
 from worker.scraper.extractor import extract
@@ -27,6 +28,7 @@ from worker.scraper.extractor import extract
 MAX_ELEMENT_TEXT = 500
 MAX_COMPOUNDS = 5
 MAX_SELECTOR_LENGTH = 300
+MAX_AMBIGUITY_CANDIDATES = 20
 _QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 _CLASS = re.compile(r"\.(-?[_a-zA-Z][\w-]*)")
 _ID = re.compile(r"#(-?[_a-zA-Z][\w-]*)")
@@ -47,9 +49,11 @@ class ValidationResult:
         return ValidationResult(ok=False, reasons=tuple(reasons), match_count=match_count)
 
 
-def snippet(text: str, limit: int = 40) -> str:
-    """Page text excerpt safe to quote in feedback messages (UNTRUSTED content)."""
+def snippet(text: str, limit: int = 40, *, mask: bool = False) -> str:
+    """Page text excerpt safe to quote in feedback messages (UNTRUSTED content); ``mask`` hides personal data."""
     cleaned = "".join(ch if ch.isprintable() else " " for ch in normalize_text(text))
+    if mask:
+        cleaned = mask_text(cleaned)
     cleaned = cleaned.replace('"', "'").replace("`", "'")
     return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
 
@@ -138,7 +142,7 @@ def _carries_label_information(text: str) -> bool:
     return any(ch.isalnum() for ch in CURRENCY.sub(" ", text))
 
 
-def near_text_reason(element: Tag, label: str) -> str | None:
+def near_text_reason(element: Tag, label: str, *, mask: bool = False) -> str | None:
     """Why ``label`` is not the label of ``element`` (None when it is). Visible text only, case-insensitive.
 
     Rule: climb from the element to the nearest ancestor that has visible text OUTSIDE the element (text inside
@@ -160,8 +164,45 @@ def near_text_reason(element: Tag, label: str) -> str | None:
             nearest = before[-1] if before else after[0]
             if wanted in nearest:
                 return None
-            return f'the label "{snippet(label)}" is not next to the element; the nearest text is "{snippet(nearest)}"'
+            return (
+                f'the label "{snippet(label)}" is not next to the element; '
+                f'the nearest text is "{snippet(nearest, mask=mask)}"'
+            )
     return f'the label "{snippet(label)}" was not found in the visible text around the element'
+
+
+_POSITIONAL_ADVICE = (
+    "if the repeated elements share the same tags and classes, have no distinguishing attribute and the description "
+    "identifies the item, use one short :nth-child/:nth-of-type on the repeated container (at most 3 levels); "
+    "a selector cannot test the label's text"
+)
+
+
+def _standalone_ok(element: Tag, field: FieldSpec) -> bool:
+    """Would ``element`` pass the visibility, pattern and label checks on its own? (Hint only, never a decision.)"""
+    text = normalize_text(element.get_text(" "))
+    expect = field.expect
+    if not text or expect is None or expect.near_text is None or not _is_visible(element):
+        return False
+    if expect.pattern is not None and not matches_pattern(expect.pattern, text):
+        return False
+    return near_text_reason(element, expect.near_text) is None
+
+
+def ambiguity_advice(matches: list[Tag], field: FieldSpec) -> str:
+    """Deterministic hint for a selector that matched several elements; it never picks one.
+
+    Only the client-supplied label and integers are quoted: no page text, so it is safe with masking on.
+    """
+    near_text = field.expect.near_text if field.expect is not None else None
+    if near_text is not None and len(matches) <= MAX_AMBIGUITY_CANDIDATES:
+        passing = [index for index, element in enumerate(matches, start=1) if _standalone_ok(element, field)]
+        if len(passing) == 1:
+            return (
+                f"match {passing[0]} of {len(matches)} (document order) is the one next to the label "
+                f'"{snippet(near_text)}"; target it with a distinguishing attribute or, {_POSITIONAL_ADVICE}'
+            )
+    return _POSITIONAL_ADVICE
 
 
 def _visible_page_text(soup: BeautifulSoup) -> str:
@@ -174,7 +215,10 @@ def _visible_page_text(soup: BeautifulSoup) -> str:
     return normalize_text(" ".join(parts))
 
 
-def validate_selector(html: str, field: FieldSpec, selector: str, *, strategy: str = "css") -> ValidationResult:
+def validate_selector(
+    html: str, field: FieldSpec, selector: str, *, strategy: str = "css", mask: bool = False
+) -> ValidationResult:
+    """Validates on the full DOM. ``mask=True`` (snapshot jobs): reasons quote masked page excerpts only."""
     if strategy != "css":
         return ValidationResult.invalid("only CSS selectors are supported (strategy='css')")
     selector = selector.strip()
@@ -194,7 +238,7 @@ def validate_selector(html: str, field: FieldSpec, selector: str, *, strategy: s
     elif count > 1:
         reasons.append(
             f"matched {count} elements; it must match EXACTLY 1. Make it more specific "
-            "(id, data-testid, itemprop, aria-label, role)"
+            f"(id, data-testid, itemprop, aria-label, role); {ambiguity_advice(matches, field)}"
         )
     if count != 1:
         return ValidationResult.invalid(*reasons, match_count=count)
@@ -219,16 +263,19 @@ def validate_selector(html: str, field: FieldSpec, selector: str, *, strategy: s
 
     try:
         outcome = extract(
-            html, ExtractionSpec(fields=[field.model_copy(update={"required": True})]), {field.name: selector}
+            html,
+            ExtractionSpec(fields=[field.model_copy(update={"required": True})]),
+            {field.name: selector},
+            mask=mask,
         )
     except SelectorBrokenError as exc:
         detail = exc.failures[0].detail if exc.failures else "invalid value"
         return ValidationResult.invalid(
-            f'the element text ("{snippet(text)}") is not accepted as a {field.type.value} value: {detail}',
+            f'the element text ("{snippet(text, mask=mask)}") is not accepted as a {field.type.value} value: {detail}',
             match_count=count,
         )
     near_text = field.expect.near_text if field.expect is not None else None
-    if near_text is not None and (reason := near_text_reason(element, near_text)) is not None:
+    if near_text is not None and (reason := near_text_reason(element, near_text, mask=mask)) is not None:
         return ValidationResult.invalid(reason, match_count=1)
     if text not in _visible_page_text(soup):
         return ValidationResult.invalid(

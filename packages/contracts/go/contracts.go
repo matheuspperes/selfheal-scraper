@@ -22,6 +22,8 @@ type RenderMode string
 const (
 	RenderHTTP    RenderMode = "http"
 	RenderBrowser RenderMode = "browser"
+	// RenderSnapshot: the client sends the page HTML itself (JobSubmission.Snapshot). The CLI does not use it.
+	RenderSnapshot RenderMode = "snapshot"
 )
 
 type JobStatus string
@@ -120,6 +122,14 @@ type JobRequest struct {
 	Target         Target         `json:"target"`
 	ExtractionSpec ExtractionSpec `json:"extraction_spec"`
 	Options        JobOptions     `json:"options"`
+}
+
+// JobSubmission is the body of POST /jobs in snapshot mode: a JobRequest plus the page HTML as
+// base64(gzip(html)). Required when Target.RenderMode is "snapshot" and forbidden otherwise (a rule the
+// server enforces; the JSON Schema only covers the structure).
+type JobSubmission struct {
+	JobRequest
+	Snapshot *string `json:"snapshot,omitempty"`
 }
 
 // NewJobOptions returns the contract defaults.

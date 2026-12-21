@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Extrato | Banco Demo</title>
+  <style>
+    body{font-family:system-ui,sans-serif;max-width:44rem;margin:2rem auto}
+    .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:1rem}
+    .card{border:1px solid #ccd;border-radius:.5rem;padding:1rem}
+    .card .t{margin:0;font-size:.9rem;color:#556}
+    .amt{margin:.25rem 0 0;font-weight:600}
+    .legacy{display:none}
+    .inst{padding-left:1.25rem}
+    .inst li{display:flex;justify-content:space-between;padding:.3rem 0}
+  </style>
+  <script>window.dataLayer = window.dataLayer || [];</script>
+</head>
+<body>
+  <header>
+    <nav><a href="/account">Minha conta</a>
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-label="menu"><path d="M2 4h12M2 8h12M2 12h12" stroke="#334"/></svg>
+    </nav>
+  </header>
+  <main class="stmt">
+    <h1>Extrato</h1>
+    <div class="cards">
+      <article class="card"><h3 class="t">Limite</h3><p class="amt"><span class="sym">R$</span> <span class="num">{{ limit }}</span></p></article>
+      <article class="card"><h3 class="t">Saldo</h3><p class="amt"><span class="sym">R$</span> <span class="num">{{ balance }}</span></p></article>
+      <article class="card"><h3 class="t">Investimentos</h3><p class="amt"><span class="sym">R$</span> <span class="num">{{ investments }}</span></p></article>
+      <article class="card legacy"><h3 class="t">Saldo</h3><p class="amt"><span class="sym">R$</span> <span class="num">{{ stale_balance }}</span></p></article>
+    </div>
+    <h2>Parcelas</h2>
+    <ol class="inst">
+      {% for i in s.installments %}
+      <li><span class="t">{{ i.label }} · vence em {{ i.due }}</span><span class="amt"><span class="sym">R$</span> <span class="num">{{ format_brl(i.amount) }}</span></span></li>
+      {% endfor %}
+    </ol>
+  </main>
+  <footer>Banco Demo © 2026 · dados fictícios</footer>
+</body>
+</html>

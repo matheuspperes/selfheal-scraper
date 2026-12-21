@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError, 
 from selfheal_contracts import ExtractionSpec, FieldSpec, FieldType, matches_pattern
 
 from worker.errors import FieldFailure, SelectorBrokenError
+from worker.healing.masking import mask_text
 from worker.scraper.converters import (
     ValueConversionError,
     normalize_text,
@@ -72,7 +73,12 @@ def pattern_mismatch(field: FieldSpec, text: str) -> str | None:
     return f"the text does not match the expected pattern `{' '.join(pattern.split())}`"
 
 
-def extract(html: str, spec: ExtractionSpec, selectors: Mapping[str, str]) -> ExtractionOutcome:
+def extract(html: str, spec: ExtractionSpec, selectors: Mapping[str, str], *, mask: bool = False) -> ExtractionOutcome:
+    """Extracts every field. ``mask=True`` (snapshot jobs): failure details never quote the page's text.
+
+    Converter errors quote the offending text (``veio 'R$ 1.234'``), so with ``mask`` that detail is masked before
+    it can reach events, error messages, logs or the LLM feedback. Nothing else in a failure quotes the page.
+    """
     soup = BeautifulSoup(html, "html.parser")
     raw: dict[str, Any] = {}
     used: dict[str, str] = {}
@@ -102,7 +108,9 @@ def extract(html: str, spec: ExtractionSpec, selectors: Mapping[str, str]) -> Ex
         try:
             raw[field.name] = _CONVERTERS[field.type](text)
         except ValueConversionError as exc:
-            failures.append(FieldFailure(field.name, selector, "invalid_value", str(exc)))
+            failures.append(
+                FieldFailure(field.name, selector, "invalid_value", mask_text(str(exc)) if mask else str(exc))
+            )
 
     failed = {f.field for f in failures}
     if not failures:
