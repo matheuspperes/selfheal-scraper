@@ -16,10 +16,10 @@ class SelectorProposal(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    selector: str = Field(min_length=1, max_length=300, description="Seletor CSS que casa EXATAMENTE 1 elemento")
-    strategy: Literal["css"] = Field(description="Sempre 'css'")
-    rationale: str = Field(max_length=600, description="Justificativa curta (1-2 frases)")
-    confidence: float = Field(ge=0.0, le=1.0, description="Confiança de 0 a 1")
+    selector: str = Field(min_length=1, max_length=300, description="CSS selector that matches EXACTLY 1 element")
+    strategy: Literal["css"] = Field(description="Always 'css'")
+    rationale: str = Field(max_length=600, description="Short justification (1-2 sentences)")
+    confidence: float = Field(ge=0.0, le=1.0, description="Confidence from 0 to 1")
 
 
 # ---------------------------------------------------------------- graph context and result

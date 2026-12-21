@@ -2,7 +2,8 @@
 
 Distinguishes two breakage signals, both become SelectorBrokenError:
 * the selector found nothing (``not_found``) or is not even valid (``invalid_selector``);
-* it found something whose content does not convert to the requested type (``invalid_value``): *semantic* breakage.
+* it found something whose content does not convert to the requested type or does not match the field's
+  ``expect.pattern`` (``invalid_value``): *semantic* breakage.
 """
 
 from collections.abc import Callable, Mapping
@@ -13,7 +14,7 @@ from typing import Annotated, Any
 
 from bs4 import BeautifulSoup
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError, create_model
-from selfheal_contracts import ExtractionSpec, FieldType
+from selfheal_contracts import ExtractionSpec, FieldSpec, FieldType, matches_pattern
 
 from worker.errors import FieldFailure, SelectorBrokenError
 from worker.scraper.converters import (
@@ -59,6 +60,18 @@ def build_model(spec: ExtractionSpec) -> type[BaseModel]:
     return _model_for(tuple((f.name, f.type, f.required) for f in spec.fields))
 
 
+def pattern_mismatch(field: FieldSpec, text: str) -> str | None:
+    """Why the whitespace-normalized raw ``text`` violates ``expect.pattern`` (None if it holds or is not set).
+
+    The single place where the pattern is enforced: ``extract`` calls it, and the healing validator reuses it
+    through ``extract``. Linear-time matching (see ``selfheal_contracts.textmatch``).
+    """
+    pattern = field.expect.pattern if field.expect is not None else None
+    if pattern is None or matches_pattern(pattern, text):
+        return None
+    return f"the text does not match the expected pattern `{' '.join(pattern.split())}`"
+
+
 def extract(html: str, spec: ExtractionSpec, selectors: Mapping[str, str]) -> ExtractionOutcome:
     soup = BeautifulSoup(html, "html.parser")
     raw: dict[str, Any] = {}
@@ -81,6 +94,10 @@ def extract(html: str, spec: ExtractionSpec, selectors: Mapping[str, str]) -> Ex
         if not text:
             if field.required:
                 failures.append(FieldFailure(field.name, selector, "not_found", "elemento ausente ou vazio"))
+            continue
+        mismatch = pattern_mismatch(field, text)
+        if mismatch is not None:
+            failures.append(FieldFailure(field.name, selector, "invalid_value", mismatch))
             continue
         try:
             raw[field.name] = _CONVERTERS[field.type](text)

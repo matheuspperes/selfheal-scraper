@@ -14,14 +14,14 @@ class _Proposal(BaseModel):
 
 @pytest.mark.parametrize("field", sorted(DEMO_V2_SELECTORS))
 def test_returns_recorded_selector_for_each_field(field: str) -> None:
-    parsed, usage = ReplayProvider().generate_structured(f"Campo: `{field}` — tipo string", _Proposal)
+    parsed, usage = ReplayProvider().generate_structured(f"Field: `{field}` — type string", _Proposal)
     assert parsed.selector == DEMO_V2_SELECTORS[field]
     assert usage.model == "replay-demo-v2"
 
 
 def test_unknown_field_is_permanent_error() -> None:
     with pytest.raises(LLMPermanentError):
-        ReplayProvider().generate_structured("Campo: `nope`", _Proposal)
+        ReplayProvider().generate_structured("Field: `nope`", _Proposal)
 
 
 def test_factory_builds_replay_without_api_key() -> None:

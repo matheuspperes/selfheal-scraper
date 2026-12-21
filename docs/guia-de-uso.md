@@ -114,6 +114,28 @@ cache hit rate, healing success rate and total tokens.
 Configuration (in `.env`, never in code): `LLM_PROVIDER=gemini|groq`, `GEMINI_API_KEY`/`GROQ_API_KEY`, and optional
 `LLM_MODEL`, `LLM_RPM`, `LLM_TPM` (see `.env.example`). Decisions in [ADR 0004](docs/adr/0004-healing-poda-validacao-single-flight.md).
 
+### Describing the expected value (`description` / `expect`)
+
+A field can say what its value is, so that healing does not pick a look-alike (e.g. "Limite R$ 5.000,00" for a balance).
+Both members are optional; requests without them behave exactly as before.
+
+```json
+{"name": "saldo", "type": "decimal",
+ "description": "Current account balance, not the credit limit",
+ "expect": {"pattern": "R\\$\\s*\\d", "near_text": "Saldo"}}
+```
+
+- `description` (1-300 chars) only **guides the LLM**; nothing is verified from it.
+- `expect.pattern` (1-200 chars, Rust regex syntax, linear time) is searched, unanchored, in the element's
+  whitespace-normalized text before type conversion. A selector whose text no longer matches counts as broken
+  (`invalid_value`) and triggers healing. A pattern that does not compile is rejected with 422.
+- `expect.near_text` (1-80 chars) is the label that must sit next to the value (visible text, case-insensitive). It is
+  checked **only while healing**, for every proposal and every reuse of a known selector.
+- At least one of `pattern` / `near_text` is required inside `expect`; blank strings are rejected.
+
+Limits: the position of an item ("the second row") is not verified; `near_text` does not run on normal extractions, and
+a label split across tags (`Sal<b>do</b>`) is not recognized. `near_text` is a "contains" match, so `Saldo` also accepts the label `Saldo bloqueado`; use a more specific label or the pattern. See [ADR 0004](docs/adr/0004-healing-poda-validacao-single-flight.md).
+
 ## Quality
 
 ```bash

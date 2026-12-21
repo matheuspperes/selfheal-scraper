@@ -136,7 +136,7 @@ class IngestService:
             updated_at=now,
             version=1,
         )
-        stored, created = self._d.repo.create_job(candidate, request_hash(job_request.model_dump(mode="json")))
+        stored, created = self._d.repo.create_job(candidate, request_hash(_hash_payload(job_request)))
         body = stored.model_dump(mode="json")
         if not created:
             log.info("idempotent_replay", extra={"job_id": stored.job_id})
@@ -222,3 +222,12 @@ def _format_validation_errors(exc: ValidationError) -> list[dict[str, Any]]:
         {"loc": ".".join(str(p) for p in e["loc"]), "msg": e["msg"], "type": e["type"]}
         for e in exc.errors(include_url=False, include_context=False, include_input=False)
     ]
+
+
+def _hash_payload(job_request: JobRequest) -> dict[str, Any]:
+    """Request body for the idempotency hash.
+
+    ``exclude_none`` keeps optional contract members that the client did not send (e.g. ``description``, ``expect``)
+    out of the hash, so a request that does not use them hashes exactly as it did before they existed.
+    """
+    return job_request.model_dump(mode="json", exclude_none=True)

@@ -88,10 +88,19 @@ type Target struct {
 	RenderMode RenderMode `json:"render_mode"`
 }
 
+// FieldExpectation is what a field value must look like; at least one member must be set.
+type FieldExpectation struct {
+	Pattern  *string `json:"pattern,omitempty"`
+	NearText *string `json:"near_text,omitempty"`
+}
+
 type FieldSpec struct {
 	Name     string    `json:"name"`
 	Type     FieldType `json:"type"`
 	Required bool      `json:"required"`
+	// Description guides the LLM only (1..300 chars); Expect is enforced by code.
+	Description *string           `json:"description,omitempty"`
+	Expect      *FieldExpectation `json:"expect,omitempty"`
 }
 
 type ExtractionSpec struct {

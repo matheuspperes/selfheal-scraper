@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation
 
 _WS = re.compile(r"\s+")
 _NUMBER = re.compile(r"-?\d[\d.,]*")
-_CURRENCY = re.compile(r"R\$|US\$|[$€£¥]|\b(?:BRL|USD|EUR)\b", re.IGNORECASE)
+CURRENCY = re.compile(r"R\$|US\$|[$€£¥]|\b(?:BRL|USD|EUR)\b", re.IGNORECASE)
 _GROUPED = re.compile(r"^\d{1,3}(?:[.,]\d{3})+$")
 
 _TRUE = frozenset(
@@ -46,7 +46,7 @@ def to_decimal(text: str) -> Decimal:
     repeated => thousands; once => decimal, except the `N.NNN`/`N,NNN` pattern (1-3 digits, then
     exactly 3), treated as thousands ("1.234" -> 1234).
     """
-    cleaned = normalize_text(_CURRENCY.sub(" ", text))
+    cleaned = normalize_text(CURRENCY.sub(" ", text))
     if not any(ch.isdigit() for ch in cleaned):
         raise ValueConversionError(f"sem número em {text!r}")
     if not _NUMBER.fullmatch(cleaned):

@@ -227,7 +227,7 @@ def test_exhaustion_marks_cooldown_and_followers_fail_fast_without_calling_the_a
     broken = break_v1(cache)["price"]
     with pytest.raises(HealExhaustedError) as first:
         rig.healer.heal(request(rig, JOB_A, broken=broken, attempts=2))
-    assert first.value.attempts == 2 and first.value.tokens > 0 and "casou 0 elementos" in str(first.value)
+    assert first.value.attempts == 2 and first.value.tokens > 0 and "matched 0 elements" in str(first.value)
     assert rig.provider.call_count == 2
 
     with pytest.raises(HealExhaustedError, match="cooldown"):

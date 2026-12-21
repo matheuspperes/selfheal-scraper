@@ -5,7 +5,7 @@ Portfolio project: when a site's layout changes and the selector breaks, the wor
 validates it deterministically against the full DOM, and safely promotes it.
 
 Language: **English** for everything in the repository — code, comments, docstrings, docs, ADRs, README and this file. Replies to the user in chat stay in Portuguese (pt-BR).
-Exception (legacy, not yet translated): user-visible strings — CLI output, error/log messages, event messages, the LLM prompt and validator messages — are still in Portuguese; the `replay` provider parses the Portuguese prompt (regex ``Campo: `name` ``), so translating the prompt requires updating replay and its tests together.
+Exception (legacy, not yet translated): user-visible strings — CLI output and error/log/event messages — are still in Portuguese. The LLM prompt (`heal-v2`) and the validator reasons are in English; the `replay` provider parses the prompt (regex ``Field: `name` ``), so changing that line requires updating replay and its tests together.
 New code is always in English, including comments and any new user-visible string; the exception covers only strings that already exist.
 User environment: Windows + **WSL2/Ubuntu**, project in `~/dev/selfheal`. Everything runs in WSL.
 

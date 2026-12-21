@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from selfheal_contracts import EventType, SelectorRecord
+from selfheal_contracts import EventType, FieldSpec, SelectorRecord
 
 from worker.healing.models import AttemptFeedback, HealContext, HealResult, SelectorProposal
 from worker.healing.prompts import PROMPT_VERSION, build_system_prompt, build_user_prompt
@@ -46,6 +46,12 @@ class HealDeps:
     max_dom_chars: int = 12_000
 
 
+def _field_hints(field: FieldSpec) -> list[str]:
+    """Texts the pruner must never drop: the field name and, when set, the label expected next to the value."""
+    near_text = field.expect.near_text if field.expect is not None else None
+    return [field.name] if near_text is None else [field.name, near_text]
+
+
 def route_after_validation(state: HealState) -> Literal["promote_selector", "propose_selector", "fail_terminal"]:
     validation = state["validation"]
     if validation is not None and validation.ok:
@@ -68,7 +74,7 @@ def build_heal_graph(deps: HealDeps) -> Any:
 
     def prune_node(state: HealState) -> dict[str, Any]:
         ctx = state["ctx"]
-        pruned = prune_dom(ctx.html, field_hints=[ctx.field.name], max_chars=deps.max_dom_chars)
+        pruned = prune_dom(ctx.html, field_hints=_field_hints(ctx.field), max_chars=deps.max_dom_chars)
         ctx.events.emit(
             EventType.DOM_PRUNED,
             field=ctx.field.name,
@@ -102,7 +108,7 @@ def build_heal_graph(deps: HealDeps) -> Any:
             )
         except LLMOutputError as exc:  # the response arrived but is invalid: counts as an attempt and goes to feedback
             spent = exc.usage
-            reason = f"a resposta anterior não era um JSON válido do schema ({exc})"
+            reason = f"the previous response was not valid JSON for the schema ({exc})"
             ctx.events.emit(
                 EventType.HEAL_ATTEMPT,
                 **payload,
@@ -117,7 +123,7 @@ def build_heal_graph(deps: HealDeps) -> Any:
                 "attempt": attempt,
                 "proposal": None,
                 "validation": ValidationResult.invalid(reason),
-                "feedback": [*state["feedback"], AttemptFeedback("(resposta inválida)", (reason,))],
+                "feedback": [*state["feedback"], AttemptFeedback("(invalid response)", (reason,))],
                 "tokens_in": state["tokens_in"] + (spent.tokens_in if spent else 0),
                 "tokens_out": state["tokens_out"] + (spent.tokens_out if spent else 0),
             }
@@ -148,7 +154,9 @@ def build_heal_graph(deps: HealDeps) -> Any:
         earlier = next((item for item in state["feedback"] if item.selector == proposal.selector), None)
         result = (
             # repeating a rejected selector adds no new evidence: refuse, but keep the original cause
-            ValidationResult.invalid("esse seletor já foi tentado e rejeitado; proponha um diferente", *earlier.reasons)
+            ValidationResult.invalid(
+                "this selector was already tried and rejected; propose a different one", *earlier.reasons
+            )
             if earlier is not None
             else validate_selector(ctx.html, ctx.field, proposal.selector, strategy=proposal.strategy)
         )

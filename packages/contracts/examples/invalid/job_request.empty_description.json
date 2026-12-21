@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0",
+  "idempotency_key": "9f1c2a7be4d04a1f8c3e5b6a7d8e9f10",
+  "target": {
+    "url": "http://demo-target:8080/product/1",
+    "domain": "demo-target",
+    "page_type": "product_detail"
+  },
+  "extraction_spec": {
+    "fields": [
+      {"name": "price", "type": "decimal", "description": ""}
+    ]
+  }
+}

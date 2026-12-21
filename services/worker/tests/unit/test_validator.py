@@ -37,12 +37,12 @@ def test_accepts_stable_unique_selectors(html: str, spec: FieldSpec, selector: s
 # ------------------------------------------------------------------ adversarial cases
 def test_rejects_selector_matching_zero_elements() -> None:
     result = validate_selector(V2, PRICE, "span.price")  # the v1 selector does not exist in the v2 layout
-    assert not result.ok and result.match_count == 0 and "casou 0 elementos" in result.reasons[-1]
+    assert not result.ok and result.match_count == 0 and "matched 0 elements" in result.reasons[-1]
 
 
 def test_rejects_selector_matching_many_elements() -> None:
     result = validate_selector(V2, PRICE, '[data-testid="related-price"]')
-    assert not result.ok and result.match_count >= 2 and "EXATAMENTE 1" in result.reasons[-1]
+    assert not result.ok and result.match_count >= 2 and "EXACTLY 1" in result.reasons[-1]
 
 
 def test_rejects_value_of_the_wrong_type() -> None:
@@ -54,13 +54,13 @@ def test_rejects_value_of_the_wrong_type() -> None:
 @pytest.mark.parametrize(
     ("selector", "fragment"),
     [
-        ("div.css-1x9fa2 > span", "gerado por build"),
-        ("#_3fKx9z", "gerado por build"),
+        ("div.css-1x9fa2 > span", "build-generated"),
+        ("#_3fKx9z", "build-generated"),
         ("div:nth-child(2) > div:nth-child(1) > span:nth-child(3) > b", "nth-child"),
         ("li:nth-of-type(1) span:nth-of-type(2)", "nth-child"),
-        ("html body div section div span b i", "caminho longo"),
-        ("span:-soup-contains('3.499')", "texto"),
-        ('[data-testid="price"], [itemprop="price"]', "vírgula"),
+        ("html body div section div span b i", "path too long"),
+        ("span:-soup-contains('3.499')", "text in the selector"),
+        ('[data-testid="price"], [itemprop="price"]', "selector lists"),
     ],
 )
 def test_rejects_fragile_selectors_even_if_they_match_once(selector: str, fragment: str) -> None:
@@ -72,7 +72,7 @@ def test_rejects_fragile_selectors_even_if_they_match_once(selector: str, fragme
 def test_fragile_selector_that_matches_once_is_still_rejected_with_the_reason() -> None:
     html = '<body><div class="css-1x9fa2"><span class="price">R$ 10,00</span></div></body>'
     result = validate_selector(html, PRICE, "div.css-1x9fa2 > span")
-    assert result.match_count == 1 and not result.ok and "gerado por build" in result.reasons[0]
+    assert result.match_count == 1 and not result.ok and "build-generated" in result.reasons[0]
     assert validate_selector(html, PRICE, "span.price").ok
 
 
@@ -92,14 +92,14 @@ def test_rejects_non_css_strategy() -> None:
 
 
 def test_rejects_whole_page_hidden_empty_and_huge_elements() -> None:
-    assert "contém a página inteira" in validate_selector(V2, TITLE, "body").reasons[0]
+    assert "contains the whole page" in validate_selector(V2, TITLE, "body").reasons[0]
     assert not validate_selector(V2, TITLE, "html").ok
     hidden = '<body><span id="a" style="display:none">R$ 10,00</span><p id="b" hidden>R$ 5,00</p></body>'
     for sel in ("#a", "#b"):
-        assert "oculto" in validate_selector(hidden, PRICE, sel).reasons[0]
-    assert "não tem texto" in validate_selector("<body><b id='e'></b></body>", TITLE, "#e").reasons[0]
+        assert "hidden" in validate_selector(hidden, PRICE, sel).reasons[0]
+    assert "has no text" in validate_selector("<body><b id='e'></b></body>", TITLE, "#e").reasons[0]
     huge = f"<body><main id='m'>{'palavra ' * 200}</main></body>"
-    assert "caracteres" in validate_selector(huge, TITLE, "#m").reasons[0]
+    assert "characters" in validate_selector(huge, TITLE, "#m").reasons[0]
 
 
 def test_rejects_decoys_inside_script_style_and_template() -> None:
@@ -113,7 +113,7 @@ def test_rejects_decoys_inside_script_style_and_template() -> None:
 
 def test_cross_check_requires_text_to_be_visible_on_the_page() -> None:
     html = '<body><div aria-hidden="true"><b id="x">R$ 10,00</b></div><b id="y">R$ 20,00</b></body>'
-    assert "oculto" in validate_selector(html, PRICE, "#x").reasons[0]
+    assert "hidden" in validate_selector(html, PRICE, "#x").reasons[0]
     assert validate_selector(html, PRICE, "#y").ok
 
 

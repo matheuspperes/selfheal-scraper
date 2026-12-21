@@ -21,8 +21,10 @@ layouts. Tokens = ⌈characters / 4⌉, applied equally to the raw and the prune
 A selector is only promoted if: it is valid, non-brittle CSS (hash-like class/id, deep `nth-*`, long path, `:contains`,
 list), it matches **exactly 1** element of the **full** DOM, the element is visible and is not `html/body`, the text converts to
 the type and passes Pydantic validation (same function as the extractor) and appears in the page's visible text (cross-check).
+When the field sets `expect`, the text must also match `expect.pattern` (enforced by the extractor itself, which the validator
+calls) and `expect.near_text` must be the label next to the element (see section 6).
 
-### 3. Anti prompt-injection (`healing/prompts.py`, version `heal-v1`)
+### 3. Anti prompt-injection (`healing/prompts.py`, version `heal-v2`, prompt in English)
 DOM between delimiters with a random **nonce**; `<<<`/`>>>` inside the DOM are neutralized; explicit instructions to
 treat the DOM as data and answer with JSON only; comments/scripts/hidden elements are already gone after pruning; page quotes in the
 feedback are truncated and sanitized. The defense that really matters is validation: a selector that "obeys" the attack
@@ -47,6 +49,26 @@ healing off. The default limits (RPM/TPM) are approximations of the free tier: *
 ## Recorded pitfall
 boto3's `resource.meta.client` already serializes Python ↔ DynamoDB types. Passing already-serialized values
 (`{"S": ...}`) to `transact_write_items` causes double serialization (fails in moto and on AWS). Use plain Python values.
+
+### 6. The description guides, code validates (`FieldSpec.description` / `FieldSpec.expect`)
+The LLM only sees a field's name and type, so on a page with "Saldo R$ 1.234,56" and "Limite R$ 5.000,00" either element
+passes validation. The client may add a free-text `description` and an `expect` with a `pattern` and/or a `near_text`.
+Rule: **the description only guides the LLM; anything that must be true is checked by code.**
+- `pattern` is compiled and matched with pydantic's Rust regex engine (linear time, no ReDoS) and rejected at the API if
+  it does not compile. It is enforced on every extraction (a mismatch is `invalid_value`, so the selector counts as broken)
+  and again by the validator.
+- `near_text` is checked by the validator only: on visible text, the label must be in the nearest text block that precedes
+  the element inside the nearest ancestor with text outside it (or the nearest following block if nothing precedes it).
+- The description and expectations come from the API client: the prompt collapses them to one line, neutralizes `<<<`/`>>>`
+  and states they never override the security or output rules. Only a description that asks for an item by position may
+  use one short `:nth-child`/`:nth-of-type`.
+- Limits: position is **not** verified (the validator cannot know "second"); `near_text` is not re-checked on normal
+  extractions, so a label that changes while the selector still matches is not noticed until healing runs; a label split across
+  tags (`Sal<b>do</b>`) is not recognized. Punctuation-only blocks (`:`, `|`) and lone currency markers (`R$`) between label and
+  value are ignored, but a block with digits (another value) is not. `near_text` is a "contains" match: `Saldo` also
+  accepts the label `Saldo bloqueado`; use a more specific label or the `pattern`.
+- The idempotency hash of `POST /jobs` excludes unset optional members, so requests that do not use the new fields keep the hash
+  they had before.
 
 ## Consequences
 - AI cost ≈ 1 call per (domain, page type, field) per layout breakage, not per job.

@@ -10,7 +10,13 @@
   "extraction_spec": {
     "fields": [
       {"name": "title", "type": "string", "required": true},
-      {"name": "price", "type": "decimal", "required": true},
+      {
+        "name": "price",
+        "type": "decimal",
+        "required": true,
+        "description": "Current price shown next to the product title",
+        "expect": {"pattern": "\\d", "near_text": "Price"}
+      },
       {"name": "in_stock", "type": "boolean", "required": false}
     ]
   },
