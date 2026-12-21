@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Entrar | Banco Demo</title>
+  <style>body{font-family:sans-serif;max-width:26rem;margin:3rem auto}label{display:block;margin-top:.75rem}.error{color:#b00020}.hint{color:#555;font-size:.9rem}</style>
+</head>
+<body>
+  <h1>Banco Demo</h1>
+  <p class="hint">Ambiente de demonstração com dados fictícios. Usuário: <code>{{ user }}</code> · Senha: <code>{{ password }}</code></p>
+  {% if error %}
+  <p class="error" role="alert">{{ error }}</p>
+  {% endif %}
+  <form method="post" action="/login">
+    <label>Usuário <input type="text" name="username" autocomplete="username" required></label>
+    <label>Senha <input type="password" name="password" value="" autocomplete="current-password" required></label>
+    <p><button type="submit">Entrar</button></p>
+  </form>
+</body>
+</html>

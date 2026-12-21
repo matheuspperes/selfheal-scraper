@@ -5,7 +5,7 @@ Portfolio project: when a site's layout changes and the selector breaks, the wor
 validates it deterministically against the full DOM, and safely promotes it.
 
 Language: **English** for everything in the repository — code, comments, docstrings, docs, ADRs, README and this file. Replies to the user in chat stay in Portuguese (pt-BR).
-Exception (legacy, not yet translated): user-visible strings — CLI output and error/log/event messages — are still in Portuguese. The LLM prompt (`heal-v2`) and the validator reasons are in English; the `replay` provider parses the prompt (regex ``Field: `name` ``), so changing that line requires updating replay and its tests together.
+Exception (legacy, not yet translated): user-visible strings — CLI output and error/log/event messages — are still in Portuguese. The LLM prompt (`heal-v3`) and the validator reasons are in English; the `replay` provider parses the prompt (regex ``Field: `name` ``), so changing that line requires updating replay and its tests together.
 New code is always in English, including comments and any new user-visible string; the exception covers only strings that already exist.
 User environment: Windows + **WSL2/Ubuntu**, project in `~/dev/selfheal`. Everything runs in WSL.
 
@@ -58,7 +58,9 @@ Structure:
 packages/contracts/{schemas,python,go}   contracts (JSON Schema → Pydantic v2 + Go structs), Dynamo keys, metrics
 services/ingest_lambda                   API (POST /jobs, GET /jobs/{id}, /events, /metrics/summary)
 services/worker                          SQS consumer, processor, healing (LangGraph), llm providers, observability
-services/demo_target                     FastAPI with layout v1/v2 (simulates a site change)
+services/demo_target                     FastAPI with layout v1/v2 (simulates a site change) + a login-protected statement page
+packages/client                          selfheal_client: snapshot-mode client for a Playwright page (heal, PageReader)
+examples/{real_scenario,authenticated_workflow}   scenario scripts: long-running healing; login + heal in the same session
 cli                                      Cobra + Bubbletea + Lipgloss
 infra/terraform/{modules,envs/{localstack,aws}}
 docs/{architecture,cost,metrics,guia-de-uso,linkedin}.md  +  docs/adr/0001..0009
@@ -100,10 +102,12 @@ DynamoDB:
 ```
 make lint            # ruff + mypy --strict (Lambda and worker) + go vet
 make test            # all Python tests (+ contracts)
-make test-contracts | test-lambda | test-worker | test-go
+make test-contracts | test-lambda | test-worker | test-client | test-examples | test-go
+make test-worker-browser | test-client-browser | test-examples-browser   # real Chromium (playwright install chromium)
 make cli-lint cli-test   # Go (needs network for the module proxy and golangci-lint)
 make tf-validate     # terraform validate (localstack and aws)
 make demo | demo-offline | demo-record
+make scenario-auth   # login + layout change + heal in the same browser session (stack up; LLM_PROVIDER=replay works)
 make -C cli tidy     # generates cli/go.sum (commit it)
 ```
 

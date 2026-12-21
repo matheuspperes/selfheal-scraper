@@ -71,3 +71,17 @@ the client must send a document that contains the element. Only CSS selectors ar
 - (+) The page is short-lived (1 h, deleted at the end of the job), never returned, never logged.
 - (-) The page is still sent (masked) to an external LLM, and masking is heuristic.
 - (-) The client pays the upload (up to 128 KiB) and must strip secrets from the `url` it sends (tokens in the query).
+  The Python client (`packages/client`) does both for the caller: it removes query, fragment and userinfo from the URL,
+  empties script/style/svg/noscript/template content, blanks `data:` URIs and password values, and refuses a page that does
+  not fit the limits (`SnapshotTooLargeError`) before sending anything. Page content outside those rules (names, free text,
+  tokens in the path or in attributes) is still sent: the data-protection limits above apply unchanged.
+
+## Client-side serialization (`selfheal_client`)
+- **Elements are never removed**, only emptied (script, style, svg, noscript, template): removal would shift `:nth-child`, and
+  the selector the worker validates must match the same element on the live page.
+- **CSS-hidden elements** (computed `display:none` / `visibility:hidden`) are marked `aria-hidden="true"` in the clone, because
+  the worker's pruner and validator only recognise inline hiding (`hidden`, `aria-hidden`, `style`). Without it a
+  stylesheet-hidden decoy looks visible to the validator. Only the first hidden element of a subtree is marked; a descendant
+  that overrides `visibility:visible` inside a hidden ancestor is treated as hidden by the worker (a known limit).
+- **The live page is the final judge**: after the job, the client requires each selector to match exactly one visible element
+  whose text matches `expect.pattern` (when set) before returning it.

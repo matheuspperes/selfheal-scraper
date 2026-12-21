@@ -11,10 +11,12 @@ DEMO      := services/demo_target
 WORKER    := services/worker
 CONTRACTS := packages/contracts
 SCENARIO  := examples/real_scenario
+CLIENT    := packages/client
+AUTH_FLOW := examples/authenticated_workflow
 ROTATE_EVERY_S ?= 300
 
 .PHONY: help install-dev up down logs schemas schemas-check build-lambda \
-        test test-contracts test-lambda test-demo test-go test-worker test-examples scenario-rotate scenario-real test-worker-browser test-live-llm bench-pruning cli-deps cli-tidy cli-build cli-build-all cli-test cli-lint \
+        test test-contracts test-lambda test-demo test-go test-worker test-client test-examples scenario-rotate scenario-real scenario-auth test-worker-browser test-client-browser test-examples-browser test-live-llm bench-pruning cli-deps cli-tidy cli-build cli-build-all cli-test cli-lint \
         demo demo-offline demo-record test-integration test-integration-localstack integration worker-up worker-down worker-logs seed lint fmt \
         tf-fmt tf-validate tf-local-init tf-local-apply tf-local-destroy \
         tf-aws-init tf-aws-plan tf-aws-apply
@@ -24,7 +26,8 @@ help: ## Lista os alvos
 
 install-dev: ## Instala dependências de desenvolvimento (Python)
 	$(PY) -m pip install -r $(LAMBDA)/requirements-dev.txt -r $(DEMO)/requirements-dev.txt \
-		-r $(WORKER)/requirements-dev.txt -r $(CONTRACTS)/python/requirements-dev.txt ruff
+		-r $(WORKER)/requirements-dev.txt -r $(CONTRACTS)/python/requirements-dev.txt \
+		-r $(CLIENT)/requirements-dev.txt ruff
 
 # ---------------------------------------------------------------- local environment
 up: ## Sobe LocalStack + demo-target (aguarda healthchecks)
@@ -78,10 +81,14 @@ build-lambda: ## Monta o pacote da Lambda (linux/x86_64, py3.12) para o Terrafor
 	$(PY) $(LAMBDA)/scripts/build_package.py
 
 # ---------------------------------------------------------------- tests / quality
-test: test-contracts test-lambda test-demo test-worker test-examples test-go cli-test ## Roda todas as suítes (sem Docker)
+test: test-contracts test-lambda test-demo test-worker test-client test-examples test-go cli-test ## Roda todas as suítes (sem Docker)
 
-test-examples: ## Scenario automation (examples/real_scenario): unit tests, coverage >= 90%
+test-client: ## selfheal_client (packages/client): unit tests with fakes, coverage >= 90%
+	cd $(CLIENT) && $(PY) -m pytest -q
+
+test-examples: ## Examples (real_scenario, authenticated_workflow): unit tests, coverage >= 90%
 	cd $(SCENARIO) && $(PY) -m pytest -q
+	cd $(AUTH_FLOW) && $(PY) -m pytest -q
 
 test-contracts: schemas-check ## Contratos: Pydantic + drift + exemplos
 	cd $(CONTRACTS)/python && $(PY) -m pytest -q
@@ -97,6 +104,12 @@ test-worker: ## Worker: unitários + integração em memória (moto), cobertura 
 
 test-worker-browser: ## Worker: testes com Chromium real (precisa de `playwright install chromium`)
 	cd $(WORKER) && $(PY) -m pytest -q -m browser --no-cov
+
+test-client-browser: ## Client: real Chromium against local pages (needs `playwright install chromium`)
+	cd $(CLIENT) && $(PY) -m pytest -q -m browser --no-cov
+
+test-examples-browser: ## authenticated_workflow end to end in process: Chromium + demo-target + ingest + worker (moto, replay LLM)
+	cd $(AUTH_FLOW) && $(PY) -m pytest -q -m browser --no-cov
 
 test-live-llm: ## E2E com o LLM REAL (opt-in; lê .env; consome cota): cura v1->v2
 	set -a; [ -f .env ] && . ./.env; set +a; cd $(WORKER) && $(PY) -m pytest tests/integration/test_live_llm.py -m live_llm -q --no-cov -rs
@@ -129,6 +142,9 @@ scenario-rotate: ## Scenario: demo-target rotates its layout every ROTATE_EVERY_
 scenario-real: ## Scenario: books.toscrape.com with wrong seeded selectors, healed by the real LLM (needs the stack up + real LLM)
 	$(PY) $(SCENARIO)/run.py --scenario real --interval-s 60
 
+scenario-auth: ## Scenario: log in to the demo-target, switch its layout, heal in the SAME session (needs the stack up; LLM_PROVIDER=replay works)
+	$(PY) $(AUTH_FLOW)/run.py
+
 demo-record: ## Grava docs/demo.gif com vhs (precisa de vhs, ttyd e ffmpeg)
 	bash scripts/record_demo.sh
 
@@ -141,6 +157,8 @@ lint: ## ruff + mypy --strict (Lambda e worker) + go vet
 	cd $(LAMBDA) && $(PY) -m mypy app
 	cd $(WORKER) && $(PY) -m mypy src tests
 	cd $(SCENARIO) && MYPYPATH=../../$(CONTRACTS)/python $(PY) -m mypy --strict run.py tests
+	cd $(CLIENT) && MYPYPATH=../contracts/python $(PY) -m mypy --strict selfheal_client tests
+	cd $(AUTH_FLOW) && $(PY) -m mypy run.py tests
 	cd $(CONTRACTS)/go && go vet ./...
 	@command -v golangci-lint >/dev/null && $(MAKE) cli-lint || echo 'golangci-lint ausente: pulando o lint da CLI'
 

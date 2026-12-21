@@ -134,3 +134,76 @@ def test_split_compounds_ignores_brackets_parens_and_quotes() -> None:
 def test_snippet_sanitizes_untrusted_text() -> None:
     assert snippet('  a\n"b"\x00`c`  ' + "x" * 100).startswith("a 'b'")
     assert len(snippet("y" * 500)) == 40
+
+
+# ------------------------------------------------------------------ feedback for ambiguous selectors
+def _cards(*rows: tuple[str, str, str]) -> str:
+    """Identical sibling cards: (label, value, extra attributes)."""
+    return "<body><main>" + "".join(
+        f'<article class="card"{extra}><h3 class="t">{label}</h3><p class="amt">{value}</p></article>'
+        for label, value, extra in rows
+    ) + "</main></body>"  # fmt: skip
+
+
+BALANCE = FieldSpec.model_validate(
+    {"name": "balance", "type": "string", "expect": {"near_text": "Saldo", "pattern": r"R\$\s*\d"}}
+)
+STATEMENT = _cards(
+    ("Limite", "R$ 5.000,00", ""),
+    ("Saldo", "R$ 1.234,56", ""),
+    ("Investimentos", "R$ 9.999,00", ""),
+    ("Saldo", "R$ 777,00", ' style="display:none"'),
+)
+
+
+def _reason(html: str, spec: FieldSpec, selector: str = "article.card .amt", *, mask: bool = False) -> str:
+    result = validate_selector(html, spec, selector, mask=mask)
+    assert not result.ok and result.match_count > 1
+    (reason,) = [r for r in result.reasons if r.startswith("matched")]
+    return reason
+
+
+def test_ambiguous_selector_names_the_match_next_to_the_label_ignoring_a_hidden_decoy() -> None:
+    reason = _reason(STATEMENT, BALANCE)
+    assert reason.startswith("matched 4 elements; it must match EXACTLY 1.")
+    assert 'match 2 of 4 (document order) is the one next to the label "Saldo"' in reason
+    assert "distinguishing attribute" in reason and ":nth-child/:nth-of-type on the repeated container" in reason
+
+
+def test_aria_hidden_decoy_is_not_a_candidate() -> None:
+    page = _cards(("Saldo", "R$ 777,00", ' aria-hidden="true"'), ("Limite", "R$ 5,00", ""), ("Saldo", "R$ 1,00", ""))
+    assert "match 3 of 3" in _reason(page, BALANCE)
+
+
+def test_the_hint_never_makes_an_ambiguous_selector_valid() -> None:
+    assert not validate_selector(STATEMENT, BALANCE, "article.card .amt").ok
+
+
+def test_without_near_text_the_advice_is_generic() -> None:
+    reason = _reason(STATEMENT, FieldSpec.model_validate({"name": "balance", "type": "string"}))
+    assert "match 2" not in reason and "is the one next to" not in reason
+    assert "one short :nth-child/:nth-of-type on the repeated container" in reason
+
+
+def test_two_qualifying_matches_give_generic_advice() -> None:
+    page = _cards(("Saldo", "R$ 1,00", ""), ("Saldo", "R$ 2,00", ""), ("Limite", "R$ 3,00", ""))
+    reason = _reason(page, BALANCE)
+    assert "is the one next to" not in reason and "repeated container" in reason
+
+
+def test_no_qualifying_match_gives_generic_advice() -> None:
+    page = _cards(("Limite", "R$ 1,00", ""), ("Investimentos", "R$ 2,00", ""))
+    reason = _reason(page, BALANCE)
+    assert "is the one next to" not in reason and "repeated container" in reason
+
+
+def test_more_matches_than_the_cap_give_generic_advice() -> None:
+    rows = [("Limite", "R$ 1,00", "")] * 25 + [("Saldo", "R$ 2,00", "")]
+    reason = _reason(_cards(*rows), BALANCE)
+    assert "matched 26 elements" in reason and "is the one next to" not in reason and "repeated container" in reason
+
+
+def test_masked_mode_quotes_no_page_text_in_the_hint() -> None:
+    reason = _reason(STATEMENT, BALANCE, mask=True)
+    assert 'match 2 of 4 (document order) is the one next to the label "Saldo"' in reason
+    assert not any(value in reason for value in ("1.234", "5.000", "9.999", "777", "234,56"))

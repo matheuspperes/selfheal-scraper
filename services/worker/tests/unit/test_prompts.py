@@ -72,3 +72,11 @@ def test_masking_note_is_only_present_for_masked_pages() -> None:
     masked = build_user_prompt(**kwargs, masked=True)
     assert "personal data in the page was masked" in masked
     assert masked.index("personal data") < masked.index("<<<DOM:n0nce>>>")
+
+
+def test_system_prompt_allows_nth_on_the_repeated_container_for_identical_siblings() -> None:
+    system = build_system_prompt(new_nonce())
+    assert PROMPT_VERSION == "heal-v3"
+    assert "repeated siblings" in system and "no distinguishing attribute" in system
+    assert "`.panel:nth-child(3) .value`" in system and ":has(...) cannot tell equal siblings apart" in system
+    assert "card" not in system and "amt" not in system and "Saldo" not in system  # no demo-page overfitting

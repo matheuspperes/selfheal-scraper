@@ -18,7 +18,7 @@ from selfheal_contracts import FieldSpec
 
 from worker.healing.models import AttemptFeedback
 
-PROMPT_VERSION = "heal-v2"
+PROMPT_VERSION = "heal-v3"
 
 _TYPE_HELP = {
     "string": "text",
@@ -61,6 +61,10 @@ SELECTOR RULES
   selectors that depend on the text/value, comma-separated lists and the html/body elements.
 - Exception: ONLY when the field description asks for an item by its position (e.g. "the second item of the list"),
   you may use ONE short :nth-child/:nth-of-type, in a selector of at most 3 levels.
+- Also allowed (same limit): when the description or the label identifies the element among repeated siblings that
+  have the same tags and classes and no distinguishing attribute. A stable attribute is still preferred whenever one
+  exists. Put the :nth on the repeated container (e.g. `.panel:nth-child(3) .value`). A selector cannot test the
+  label's text (no :contains), and :has(...) cannot tell equal siblings apart.
 - Use CSS only (strategy = "css").
 
 FIELD DESCRIPTION AND EXPECTATIONS

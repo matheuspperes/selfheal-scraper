@@ -17,6 +17,8 @@ CLI (Go) ──HTTPS+x-api-key──▶ Lambda Function URL ──▶ SQS (+DLQ)
 packages/contracts/   JSON schemas (generated), Pydantic models, Go structs, valid/invalid examples
 services/ingest_lambda/   API (POST /jobs, GET /jobs/{id}[/events], GET /metrics/summary, GET /healthz)
 services/demo_target/     fictional store with v1/v2 layout, /admin/layout and /admin/chaos
+packages/client/        selfheal_client: snapshot-mode client for a Playwright page
+examples/                scenario scripts (real_scenario, authenticated_workflow)
 services/worker/          SQS consumer: state machine, fetcher, extractor, selector cache, events
 infra/terraform/          modules/{queue,storage,ingest_lambda,observability} + envs/{localstack,aws}
 docs/adr/                 architecture decisions
@@ -171,14 +173,61 @@ JSON
 - Not supported: content inside iframes and shadow DOM (send a document that contains the element). The CLI only offers
   `http|browser`; snapshot jobs are sent through the API.
 
+#### Python client for Playwright (`packages/client`)
+
+`selfheal_client` does the client side of snapshot mode for a **synchronous Playwright `Page`**: it serializes the page,
+submits the job, waits for it and checks the answer on your live page. It depends on `httpx` and the contracts package;
+Playwright is only needed by you. Add `packages/client` and `packages/contracts/python` to `PYTHONPATH` (or install both).
+
+```python
+from selfheal_client import Field, SelfHealClient
+from selfheal_contracts import FieldType
+
+BALANCE = Field(
+    "balance",
+    ".summary .row:nth-child(2) .v",
+    FieldType.DECIMAL,  # the selector you use today
+    description="Current account balance, not the credit limit",
+    near_text="Saldo",
+    pattern=r"^R\$\s*[0-9.]+,[0-9]{2}$",
+)
+
+with SelfHealClient(api_url, api_key) as client:
+    reader = client.reader(page, domain="bank.example.com", page_type="statement")
+    balance = reader.text(BALANCE)  # tries the selector; if it does not resolve, heals once and retries
+    if reader.last_heal:  # HealOutcome: selectors, healed_fields, job_id, trace_id, elapsed_s
+        print("healed", reader.last_heal.job_id)
+```
+
+- `reader.text(field)` waits up to `wait_s` (2 s) for the selector to match **exactly one visible element** (so a slow page
+  is not taken for a breakage); if it does not, it calls `client.heal(...)` once and reads again. Healed selectors are
+  remembered in memory for that reader. With `pattern` set, a selector that still matches but reads the wrong value counts
+  as broken. `client.heal(page, domain=, page_type=, fields=[...], timeout_s=60)` is the lower-level call and never retries
+  a read.
+- The page is **not modified**: the client serializes a detached clone. Elements are kept (so `:nth-child` still matches) but
+  `script`/`style`/`svg`/`noscript`/`template` lose their content, `data:` URIs and password values are blanked, comments are
+  dropped, and elements hidden by a stylesheet are marked `aria-hidden` so the worker sees what the user sees.
+- The submitted URL has its query, fragment and userinfo removed. Each heal call uses a new idempotency key, reused by the HTTP
+  retries of that call. HTTP retries (3, exponential backoff) apply to 429, 5xx and connection errors only.
+- Errors (`selfheal_client.SelfHealError` subclasses) never contain page content or the key: `ConfigurationError`, `ApiError`,
+  `SnapshotTooLargeError`, `SnapshotCaptureError`, `HealTimeoutError`, `HealFailedError` (has the job's error `code`) and
+  `SelectorNotUsableError` (the selector failed on the live page). `repr(client)` hides the key.
+- **What `healed` means.** `healed_fields` lists the fields the LLM promoted a new selector for in that job. The selector
+  store is shared: if it already holds a selector that fits your page (a previous run, or another client), the job succeeds
+  with no LLM call, `healed_fields` is empty and you still get the selector in `selectors`.
+
+A complete runnable example, with a login: [examples/authenticated_workflow](../examples/authenticated_workflow/README.md)
+(`make scenario-auth`).
+
 ## Quality
 
 ```bash
-make test       # contracts (+drift), Lambda and worker (moto, coverage >= 85%), demo-target, Go contracts
+make test       # contracts (+drift), Lambda and worker (moto, coverage >= 85%), demo-target, client and examples (>= 90%), Go contracts
 make lint       # ruff, mypy --strict (Lambda and worker), go vet
 make test-integration             # worker end to end WITHOUT Docker (moto + demo-target in a thread): scenarios a–h
 make integration                  # SINGLE COMMAND on LocalStack: brings up compose, applies Terraform and runs the scenarios
 make test-worker-browser          # real Chromium (needs `playwright install chromium`)
+make test-client-browser | test-examples-browser   # the client against real pages; authenticated_workflow end to end
 make tf-validate
 make schemas    # regenerates the JSON Schemas after changing the Pydantic models
 ```

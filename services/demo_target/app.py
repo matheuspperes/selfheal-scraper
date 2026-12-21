@@ -2,10 +2,14 @@
 
 It has NO authentication on the /admin endpoints: it is a lab target, expose it only on localhost
 or on the private docker-compose network.
+
+The /login -> /account -> /account/statement flow simulates a site behind a login (fixed, fictitious credentials shown
+on the login page itself; a session cookie). Only the statement page has layouts v1/v2.
 """
 
 import math
 import os
+import secrets
 import threading
 import time
 from collections.abc import Callable
@@ -13,9 +17,10 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Final, Literal
+from urllib.parse import parse_qs
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -23,6 +28,10 @@ TEMPLATES_DIR: Final = Path(__file__).parent / "templates"
 Layout = Literal["v1", "v2"]
 MAX_ROTATE_EVERY_S: Final = 86400
 MIN_ROTATE_EVERY_S: Final = 10
+SESSION_COOKIE: Final = "demo_session"
+DEMO_USER: Final = "demo"  # fictitious, published on the login page on purpose
+DEMO_PASSWORD: Final = "demo1234"  # noqa: S105 - fictitious lab credential
+MAX_LOGIN_BODY: Final = 4096
 
 
 class ConfigError(ValueError):
@@ -65,6 +74,37 @@ PRODUCTS: Final[dict[int, Product]] = {
     ),
     3: Product(3, "Monitor Prisma 27", "Monitor IPS 27 polegadas QHD, 144 Hz.", Decimal("1899.00"), False, "Monitores"),
 }
+
+
+@dataclass(frozen=True)
+class Installment:
+    label: str
+    due: str
+    amount: Decimal
+
+
+@dataclass(frozen=True)
+class Statement:
+    """Fictitious account statement shown behind the login."""
+
+    limit: Decimal
+    balance: Decimal
+    investments: Decimal
+    stale_balance: Decimal  # shown only by v2, hidden by a stylesheet rule (a decoy for healing)
+    installments: tuple[Installment, ...]
+
+
+STATEMENT: Final = Statement(
+    limit=Decimal("5000.00"),
+    balance=Decimal("1234.56"),
+    investments=Decimal("8500.00"),
+    stale_balance=Decimal("987.65"),
+    installments=(
+        Installment("Parcela 1/3", "10/01/2027", Decimal("100.00")),
+        Installment("Parcela 2/3", "10/02/2027", Decimal("245.50")),
+        Installment("Parcela 3/3", "10/03/2027", Decimal("310.75")),
+    ),
+)
 
 
 def format_brl(value: Decimal) -> str:
@@ -111,11 +151,31 @@ class DemoState:
         self.chaos_enabled = False
         self.chaos_every_n = 2
         self._counter = 0
+        self._sessions: set[str] = set()
+        self._logins = 0
 
     def reset(self) -> None:
         with self._lock:
             self.layout, self.chaos_enabled, self.chaos_every_n, self._counter = "v1", False, 2, 0
             self.rotate_every_s = 0
+            self._sessions.clear()
+            self._logins = 0
+
+    def open_session(self) -> str:
+        """Counts a successful login and returns the new session token."""
+        token = secrets.token_urlsafe(24)
+        with self._lock:
+            self._sessions.add(token)
+            self._logins += 1
+        return token
+
+    def has_session(self, token: str | None) -> bool:
+        with self._lock:
+            return token is not None and token in self._sessions
+
+    def login_snapshot(self) -> dict[str, int]:
+        with self._lock:
+            return {"logins": self._logins, "sessions": len(self._sessions)}
 
     def _elapsed_cycles(self) -> int:
         return math.floor((self._clock() - self._rotation_start) / self.rotate_every_s)
@@ -223,6 +283,65 @@ def create_app(initial_layout: Layout | None = None, clock: Callable[[], float] 
             format_brl=format_brl,
         )
         return HTMLResponse(html, headers={"x-layout-version": current, "cache-control": "no-store"})
+
+    def render_page(template: str, **context: object) -> str:
+        return jinja.get_template(template).render(**context)
+
+    def login_page(error: str | None = None, status_code: int = 200) -> HTMLResponse:
+        html = render_page("login.html", error=error, user=DEMO_USER, password=DEMO_PASSWORD)
+        return HTMLResponse(html, status_code=status_code, headers={"cache-control": "no-store"})
+
+    def login_redirect() -> RedirectResponse:
+        return RedirectResponse("/login", status_code=303)
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_form(request: Request) -> Response:
+        if state.has_session(request.cookies.get(SESSION_COOKIE)):
+            return RedirectResponse("/account", status_code=303)
+        return login_page()
+
+    @app.post("/login")
+    async def login(request: Request) -> Response:
+        raw = await request.body()
+        if len(raw) > MAX_LOGIN_BODY:
+            return login_page("Requisição muito grande.", 413)
+        form = parse_qs(raw.decode("utf-8", errors="replace"))
+        user = form.get("username", [""])[0]
+        password = form.get("password", [""])[0]
+        valid = secrets.compare_digest(user.encode(), DEMO_USER.encode()) & secrets.compare_digest(
+            password.encode(), DEMO_PASSWORD.encode()
+        )
+        if not valid:
+            return login_page("Usuário ou senha inválidos.", 401)
+        response = RedirectResponse("/account", status_code=303)
+        response.set_cookie(SESSION_COOKIE, state.open_session(), httponly=True, samesite="lax")
+        return response
+
+    @app.get("/account", response_class=HTMLResponse)
+    def account(request: Request) -> Response:
+        if not state.has_session(request.cookies.get(SESSION_COOKIE)):
+            return login_redirect()
+        return HTMLResponse(render_page("account.html"), headers={"cache-control": "no-store"})
+
+    @app.get("/account/statement", response_class=HTMLResponse)
+    def statement(request: Request) -> Response:
+        if not state.has_session(request.cookies.get(SESSION_COOKIE)):
+            return login_redirect()
+        current = state.current_layout()
+        html = render_page(
+            f"{current}/statement.html",
+            s=STATEMENT,
+            limit=format_brl(STATEMENT.limit),
+            balance=format_brl(STATEMENT.balance),
+            investments=format_brl(STATEMENT.investments),
+            stale_balance=format_brl(STATEMENT.stale_balance),
+            format_brl=format_brl,
+        )
+        return HTMLResponse(html, headers={"x-layout-version": current, "cache-control": "no-store"})
+
+    @app.get("/admin/logins")
+    def get_logins() -> dict[str, int]:
+        return state.login_snapshot()
 
     @app.get("/admin/layout")
     def get_layout() -> dict[str, str]:

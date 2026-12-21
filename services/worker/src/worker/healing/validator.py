@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 from bs4 import BeautifulSoup
 from bs4.element import NavigableString, PageElement, Tag
-from selfheal_contracts import ExtractionSpec, FieldSpec
+from selfheal_contracts import ExtractionSpec, FieldSpec, matches_pattern
 
 from worker.errors import SelectorBrokenError
 from worker.healing.heuristics import is_hash_like
@@ -28,6 +28,7 @@ from worker.scraper.extractor import extract
 MAX_ELEMENT_TEXT = 500
 MAX_COMPOUNDS = 5
 MAX_SELECTOR_LENGTH = 300
+MAX_AMBIGUITY_CANDIDATES = 20
 _QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 _CLASS = re.compile(r"\.(-?[_a-zA-Z][\w-]*)")
 _ID = re.compile(r"#(-?[_a-zA-Z][\w-]*)")
@@ -170,6 +171,40 @@ def near_text_reason(element: Tag, label: str, *, mask: bool = False) -> str | N
     return f'the label "{snippet(label)}" was not found in the visible text around the element'
 
 
+_POSITIONAL_ADVICE = (
+    "if the repeated elements share the same tags and classes, have no distinguishing attribute and the description "
+    "identifies the item, use one short :nth-child/:nth-of-type on the repeated container (at most 3 levels); "
+    "a selector cannot test the label's text"
+)
+
+
+def _standalone_ok(element: Tag, field: FieldSpec) -> bool:
+    """Would ``element`` pass the visibility, pattern and label checks on its own? (Hint only, never a decision.)"""
+    text = normalize_text(element.get_text(" "))
+    expect = field.expect
+    if not text or expect is None or expect.near_text is None or not _is_visible(element):
+        return False
+    if expect.pattern is not None and not matches_pattern(expect.pattern, text):
+        return False
+    return near_text_reason(element, expect.near_text) is None
+
+
+def ambiguity_advice(matches: list[Tag], field: FieldSpec) -> str:
+    """Deterministic hint for a selector that matched several elements; it never picks one.
+
+    Only the client-supplied label and integers are quoted: no page text, so it is safe with masking on.
+    """
+    near_text = field.expect.near_text if field.expect is not None else None
+    if near_text is not None and len(matches) <= MAX_AMBIGUITY_CANDIDATES:
+        passing = [index for index, element in enumerate(matches, start=1) if _standalone_ok(element, field)]
+        if len(passing) == 1:
+            return (
+                f"match {passing[0]} of {len(matches)} (document order) is the one next to the label "
+                f'"{snippet(near_text)}"; target it with a distinguishing attribute or, {_POSITIONAL_ADVICE}'
+            )
+    return _POSITIONAL_ADVICE
+
+
 def _visible_page_text(soup: BeautifulSoup) -> str:
     parts: list[str] = []
     for string in soup.find_all(string=True):
@@ -203,7 +238,7 @@ def validate_selector(
     elif count > 1:
         reasons.append(
             f"matched {count} elements; it must match EXACTLY 1. Make it more specific "
-            "(id, data-testid, itemprop, aria-label, role)"
+            f"(id, data-testid, itemprop, aria-label, role); {ambiguity_advice(matches, field)}"
         )
     if count != 1:
         return ValidationResult.invalid(*reasons, match_count=count)

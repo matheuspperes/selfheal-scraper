@@ -25,15 +25,16 @@ jobs:
           cache-dependency-path: |
             services/*/requirements*.txt
             packages/contracts/python/requirements*.txt
+            packages/client/requirements*.txt
       - uses: actions/setup-go@v5 # `make lint` runs go vet on the contracts
         with:
           go-version-file: packages/contracts/go/go.mod
       - run: make install-dev
-      - run: make lint # ruff + ruff format --check + mypy --strict (Lambda and worker) + go vet
-      - run: make test-contracts test-lambda test-demo test-worker # unit + moto integration, coverage >= 85%
+      - run: make lint # ruff + ruff format --check + mypy --strict (Lambda, worker, client, examples) + go vet
+      - run: make test-contracts test-lambda test-demo test-worker test-client test-examples # unit + moto integration, coverage >= 85% (client, examples >= 90%)
       - run: make bench-pruning # fails if the pruning token reduction falls below 85%
       - run: python -m playwright install --with-deps chromium
-      - run: make test-worker-browser
+      - run: make test-worker-browser test-client-browser test-examples-browser # real Chromium: worker, client, authenticated_workflow end to end
 
   go:
     name: go (vet · golangci-lint · test -race)
