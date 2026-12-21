@@ -28,6 +28,12 @@ _TYPE_HELP = {
 }
 
 
+_MASKED_NOTE = (
+    "Note: personal data in the page was masked (every digit is shown as 9, e-mail addresses as a placeholder). "
+    "Never build a selector from those masked values."
+)
+
+
 def new_nonce() -> str:
     return secrets.token_hex(8)
 
@@ -103,6 +109,7 @@ def build_user_prompt(
     broken_selector: str | None,
     failure_reason: str | None,
     feedback: list[AttemptFeedback],
+    masked: bool = False,
 ) -> str:
     broken = ""
     if broken_selector:
@@ -111,9 +118,10 @@ def build_user_prompt(
         )
     required = "required" if field.required else "optional"
     extra = "".join(f"\n{line}" for line in _expectation_lines(field))
+    note = f"\n{_MASKED_NOTE}" if masked else ""
     return (
         f"Field: `{field.name}` — type {field.type.value} ({_TYPE_HELP.get(field.type.value, field.type.value)}), "
-        f"{required}.{extra}\nSite: {domain} | page type: {page_type}{broken}{_feedback_block(feedback)}\n\n"
+        f"{required}.{extra}\nSite: {domain} | page type: {page_type}{broken}{note}{_feedback_block(feedback)}\n\n"
         f"<<<DOM:{nonce}>>>\n{neutralize(dom)}\n<<<END_DOM:{nonce}>>>\n\n"
         'Answer only with the JSON: {"selector": ..., "strategy": "css", "rationale": ..., "confidence": 0..1}'
     )

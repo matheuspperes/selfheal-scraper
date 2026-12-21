@@ -23,7 +23,12 @@ from tests.conftest import API_KEY, TABLE
 # ------------------------------------------------------------------ config
 def test_settings_from_env_ok_and_defaults() -> None:
     s = Settings.from_env({"JOBS_TABLE": "t", "QUEUE_URL": "q", "API_KEY": "k"})
-    assert (s.max_body_bytes, s.event_ttl_days, s.metrics_max_scan_items) == (65536, None, 5000)
+    assert (s.max_body_bytes, s.max_plain_body_bytes, s.event_ttl_days, s.metrics_max_scan_items) == (
+        262144,
+        65536,
+        None,
+        5000,
+    )
     s2 = Settings.from_env({"JOBS_TABLE": "t", "QUEUE_URL": "q", "API_KEY_SSM_PARAMETER": "/p", "EVENT_TTL_DAYS": "7"})
     assert s2.event_ttl_days == 7 and s2.api_key is None
 

@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0",
+  "idempotency_key": "5b7e1c0a9d3f4e2a8c6b1d0f2a3e4c5d",
+  "target": {
+    "url": "https://bank.example.com/account",
+    "domain": "bank.example.com",
+    "page_type": "account",
+    "render_mode": "snapshot"
+  },
+  "extraction_spec": {
+    "fields": [
+      {
+        "name": "balance",
+        "type": "decimal",
+        "required": true,
+        "description": "Current balance",
+        "expect": {
+          "near_text": "Saldo"
+        }
+      }
+    ]
+  },
+  "options": {
+    "max_heal_attempts": 2,
+    "timeout_s": 30,
+    "force_heal": false
+  },
+  "snapshot": "H4sIAAAAAAACA7PJKMnNsbNJyk+ptLNJAbJSSuyCE3NS8m30gSyblBS7IBUFSz1LS0sdS0ugWIodkAAq04fo0AdrBwBTQ5/gRQAAAA=="
+}

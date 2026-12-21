@@ -136,6 +136,41 @@ Both members are optional; requests without them behave exactly as before.
 Limits: the position of an item ("the second row") is not verified; `near_text` does not run on normal extractions, and
 a label split across tags (`Sal<b>do</b>`) is not recognized. `near_text` is a "contains" match, so `Saldo` also accepts the label `Saldo bloqueado`; use a more specific label or the pattern. See [ADR 0004](docs/adr/0004-healing-poda-validacao-single-flight.md).
 
+### Snapshot mode: pages behind a login, a captcha or many clicks
+
+The worker cannot open such pages by URL. If your own automation (Playwright, Selenium...) is already on the page, send its
+current HTML instead and keep going in your session with the selector you get back ([ADR 0010](docs/adr/0010-snapshot-mode.md)).
+
+```bash
+SNAPSHOT=$(gzip -c page.html | base64 -w0)      # base64(gzip(utf-8 html))
+curl -X POST "$SELFHEAL_API_URL/jobs" -H "x-api-key: $SELFHEAL_API_KEY" -H "content-type: application/json" -d @- <<JSON
+{"schema_version":"1.0","idempotency_key":"account-page-2026-12-21-01",
+ "target":{"url":"https://bank.example.com/account","domain":"bank.example.com","page_type":"account","render_mode":"snapshot"},
+ "extraction_spec":{"fields":[{"name":"balance","type":"decimal",
+   "description":"Current account balance, not the credit limit","expect":{"near_text":"Saldo"}}]},
+ "snapshot":"$SNAPSHOT"}
+JSON
+```
+
+- `snapshot` is required when `render_mode` is `snapshot` and rejected otherwise. Limits: 128 KiB compressed, 3 MiB
+  decompressed (413 beyond that); the request body may reach 256 KiB in this mode (64 KiB in the others). A malformed
+  snapshot (bad base64, not gzip, several gzip members, invalid UTF-8) is a 422. Errors never echo the HTML.
+- The job is processed like any other: the stored selector is tried first (the job can succeed with no AI call), and when it
+  fails the healing graph proposes a new one, validated on your full HTML. The result has `data: {}` plus `selectors_used`
+  and `healed_fields`: **read the value yourself on your own page** with `selectors_used[field]`.
+- The HTML is kept for at most one hour (a separate item, never returned by any endpoint) and deleted when the job ends.
+  `SNAPSHOT_UNAVAILABLE` means it was missing or expired; send a new job.
+- Idempotency compares the decompressed HTML: the same page compressed differently is a replay (200); another page under the
+  same `idempotency_key` is a 409.
+- **Strip secrets from `target.url`.** The URL is stored with the job and returned by `GET /jobs/{id}`: remove tokens and
+  session ids from its query string before sending it.
+- **Personal data.** Before the page reaches the LLM, digits become `9`, e-mail addresses become a placeholder and long
+  digit runs in ids are masked, in the page text and in value-like attributes; the same masking applies to page excerpts in
+  events, errors and logs. **Names and other free text are not masked**, and neither are `description`/`expect`, which are sent
+  as given. Check the LLM provider's data-use terms before using real personal data.
+- Not supported: content inside iframes and shadow DOM (send a document that contains the element). The CLI only offers
+  `http|browser`; snapshot jobs are sent through the API.
+
 ## Quality
 
 ```bash

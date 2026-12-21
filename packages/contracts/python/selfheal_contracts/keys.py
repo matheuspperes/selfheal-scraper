@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 JOB_META_SK = "META"
 EVENT_SK_PREFIX = "EVT#"
 IDEM_SK = "META"
+SNAPSHOT_SK = "SNAPSHOT"
+SNAPSHOT_TTL_SECONDS = 3600  # a snapshot is only useful while its job runs: DynamoDB TTL is the backstop
 
 
 def job_pk(job_id: str) -> str:
@@ -13,6 +15,11 @@ def job_pk(job_id: str) -> str:
 
 def idem_pk(idempotency_key: str) -> str:
     return f"IDEM#{idempotency_key}"
+
+
+def snapshot_key(job_id: str) -> dict[str, str]:
+    """Primary key of the job's HTML snapshot (a separate item next to META and EVT#...)."""
+    return {"PK": job_pk(job_id), "SK": SNAPSHOT_SK}
 
 
 def format_ts(ts: datetime) -> str:

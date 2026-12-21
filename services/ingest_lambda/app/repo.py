@@ -10,8 +10,8 @@ from typing import Any
 
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import BotoCoreError, ClientError
-from selfheal_contracts import JobEvent, JobRecord, event_sk, idem_pk, job_pk
-from selfheal_contracts.keys import EVENT_SK_PREFIX, IDEM_SK, JOB_META_SK
+from selfheal_contracts import JobEvent, JobRecord, event_sk, idem_pk, job_pk, snapshot_key
+from selfheal_contracts.keys import EVENT_SK_PREFIX, IDEM_SK, JOB_META_SK, SNAPSHOT_TTL_SECONDS
 
 from app.errors import IdempotencyConflict, RepositoryError
 
@@ -65,9 +65,10 @@ class JobRepository:
         self._sleep = sleep
 
     # ------------------------------------------------------------------ jobs
-    def create_job(self, record: JobRecord, request_hash: str) -> tuple[JobRecord, bool]:
-        """Writes the job + idempotency key atomically.
+    def create_job(self, record: JobRecord, request_hash: str, snapshot: bytes | None = None) -> tuple[JobRecord, bool]:
+        """Writes the job + idempotency key (+ the compressed HTML snapshot, if any) atomically.
 
+        The snapshot is a separate item (``SK=SNAPSHOT``) with a short ``ttl``; it is never read back by the API.
         Returns (job, True) if created, or (existing_job, False) if the key already existed.
         """
         key = record.request.idempotency_key
@@ -80,13 +81,21 @@ class JobRepository:
             "ttl": int((record.created_at + timedelta(seconds=self._idem_ttl)).timestamp()),
         }
         not_exists = "attribute_not_exists(PK)"
-        try:
-            self._client.transact_write_items(
-                TransactItems=[
-                    {"Put": {"TableName": self._table_name, "Item": job_item, "ConditionExpression": not_exists}},
-                    {"Put": {"TableName": self._table_name, "Item": idem_item, "ConditionExpression": not_exists}},
-                ]
+        items = [
+            {"Put": {"TableName": self._table_name, "Item": job_item, "ConditionExpression": not_exists}},
+            {"Put": {"TableName": self._table_name, "Item": idem_item, "ConditionExpression": not_exists}},
+        ]
+        if snapshot is not None:
+            snapshot_item = {
+                **snapshot_key(record.job_id),
+                "data": snapshot,
+                "ttl": int((record.created_at + timedelta(seconds=SNAPSHOT_TTL_SECONDS)).timestamp()),
+            }
+            items.append(
+                {"Put": {"TableName": self._table_name, "Item": snapshot_item, "ConditionExpression": not_exists}}
             )
+        try:
+            self._client.transact_write_items(TransactItems=items)
         except ClientError as exc:
             if exc.response.get("Error", {}).get("Code") != "TransactionCanceledException":
                 raise RepositoryError(f"falha ao criar job: {exc}") from exc
@@ -113,31 +122,34 @@ class JobRepository:
         item = self._get_item(job_pk(job_id), JOB_META_SK)
         return None if item is None else JobRecord.model_validate(_strip_keys(item))
 
-    def mark_enqueue_failed(self, job_id: str, idempotency_key: str, now: datetime) -> None:
-        """Compensation: job -> FAILED and release the key so the client can retry the call."""
+    def mark_enqueue_failed(
+        self, job_id: str, idempotency_key: str, now: datetime, *, has_snapshot: bool = False
+    ) -> None:
+        """Compensation: job -> FAILED, release the key so the client can retry the call, drop the snapshot."""
         error = {"code": "ENQUEUE_FAILED", "message": "falha ao publicar na fila", "retryable": True}
-        try:
-            self._client.transact_write_items(
-                TransactItems=[
-                    {
-                        "Update": {
-                            "TableName": self._table_name,
-                            "Key": {"PK": job_pk(job_id), "SK": JOB_META_SK},
-                            "UpdateExpression": "SET #s = :failed, #e = :err, updated_at = :now, #v = #v + :one",
-                            "ConditionExpression": "#s = :queued",
-                            "ExpressionAttributeNames": {"#s": "status", "#e": "error", "#v": "version"},
-                            "ExpressionAttributeValues": {
-                                ":failed": "FAILED",
-                                ":queued": "QUEUED",
-                                ":err": error,
-                                ":now": now.isoformat().replace("+00:00", "Z"),
-                                ":one": 1,
-                            },
-                        }
+        items: list[dict[str, Any]] = [
+            {
+                "Update": {
+                    "TableName": self._table_name,
+                    "Key": {"PK": job_pk(job_id), "SK": JOB_META_SK},
+                    "UpdateExpression": "SET #s = :failed, #e = :err, updated_at = :now, #v = #v + :one",
+                    "ConditionExpression": "#s = :queued",
+                    "ExpressionAttributeNames": {"#s": "status", "#e": "error", "#v": "version"},
+                    "ExpressionAttributeValues": {
+                        ":failed": "FAILED",
+                        ":queued": "QUEUED",
+                        ":err": error,
+                        ":now": now.isoformat().replace("+00:00", "Z"),
+                        ":one": 1,
                     },
-                    {"Delete": {"TableName": self._table_name, "Key": {"PK": idem_pk(idempotency_key), "SK": IDEM_SK}}},
-                ]
-            )
+                }
+            },
+            {"Delete": {"TableName": self._table_name, "Key": {"PK": idem_pk(idempotency_key), "SK": IDEM_SK}}},
+        ]
+        if has_snapshot:
+            items.append({"Delete": {"TableName": self._table_name, "Key": snapshot_key(job_id)}})
+        try:
+            self._client.transact_write_items(TransactItems=items)
         except (ClientError, BotoCoreError) as exc:
             raise RepositoryError(f"falha na compensação do job {job_id}: {exc}") from exc
 
@@ -179,7 +191,8 @@ class JobRepository:
         statuses: list[str] = []
         events: list[dict[str, Any]] = []
         params: dict[str, Any] = {
-            # IDEM#<key> also uses SK=META, so the PK must be filtered to exclude them.
+            # IDEM#<key> also uses SK=META, so the PK must be filtered to exclude them. The SK=SNAPSHOT items
+            # (compressed page HTML) match neither branch, so they are neither counted nor transferred.
             "FilterExpression": "(SK = :meta AND begins_with(PK, :job)) OR begins_with(SK, :evt)",
             "ExpressionAttributeValues": {":meta": JOB_META_SK, ":job": "JOB#", ":evt": EVENT_SK_PREFIX},
             "ConsistentRead": True,
@@ -215,7 +228,11 @@ class JobRepository:
 
 
 def request_hash(payload: dict[str, Any]) -> str:
-    """Canonical hash of the request, ignoring idempotency_key itself."""
+    """Canonical hash of the request, ignoring idempotency_key itself.
+
+    A snapshot request adds ``snapshot_sha256`` (sha256 of the DECOMPRESSED html) to the payload: the gzip bytes
+    are not deterministic, the HTML is. Requests in the other modes hash exactly as they always did.
+    """
     body = {k: v for k, v in payload.items() if k != "idempotency_key"}
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode()).hexdigest()

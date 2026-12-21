@@ -7,6 +7,15 @@ lists. Keeps attributes useful for selectors (id, class, name, data-testid, aria
 Guarantee: a node whose text or attributes contain any of the ``field_hints`` is *protected*: it is never removed,
 truncated, flattened or dropped by the size limits (see the property tests).
 
+``label_hints`` (the ``expect.near_text`` label) additionally protect the label's NEIGHBOURHOOD, because the value
+sits next to the label rather than inside it: the content inside the label's element and the adjacent siblings in the
+smallest enclosing element that has other text (dl, table row, flat spans, card with a separate currency span, label
+after the value). That extra protection is capped (``max_chars // 4`` overall, 500 characters per label match), so a
+label repeated many times or a huge container cannot defeat the size limit. Without ``label_hints`` nothing changes.
+
+``mask=True`` (snapshot jobs) masks personal data in the rendered DOM (see ``worker.healing.masking``). Matching and
+the fingerprint always use the original content, so masking changes neither what is protected nor the fingerprint.
+
 Fingerprint: sha256 of the tag structure + normalized classes (no text, no hash-like classes, runs of identical
 siblings collapsed). Stable across pages of the same layout with different content; changes when the layout changes.
 """
@@ -18,9 +27,20 @@ from dataclasses import dataclass
 from typing import Final
 
 from bs4 import BeautifulSoup
-from bs4.element import CData, Comment, Declaration, Doctype, NavigableString, ProcessingInstruction, Tag
+from bs4.element import (
+    CData,
+    Comment,
+    Declaration,
+    Doctype,
+    NavigableString,
+    PageElement,
+    ProcessingInstruction,
+    Tag,
+)
 
 from worker.healing.heuristics import estimate_tokens, is_hash_like
+from worker.healing.masking import mask_attribute, mask_text
+from worker.scraper.converters import CURRENCY
 
 REMOVED_TAGS: Final = frozenset(
     {"script", "style", "noscript", "svg", "iframe", "link", "meta", "template", "object", "embed", "canvas", "head"}
@@ -37,6 +57,10 @@ _HIDDEN_STYLE: Final = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden",
 _WS: Final = re.compile(r"\s+")
 _NON_CONTENT: Final = (Comment, Doctype, CData, ProcessingInstruction, Declaration)
 _HARD_DEPTH: Final = 150  # protection against recursion in malicious HTML, even for protected nodes
+_NEIGHBOUR_BUDGET_DIVISOR: Final = 4  # all label neighbourhoods together may use at most max_chars // 4 characters
+_NEIGHBOUR_PER_MATCH: Final = 500  # characters protected around ONE label match
+_NEIGHBOUR_SIBLINGS: Final = 3  # adjacent siblings protected on each side of the label, until one carries information
+_NEIGHBOUR_DESCENT: Final = 3  # how deep to look inside a sibling that does not fit entirely
 
 
 @dataclass(frozen=True)
@@ -67,7 +91,7 @@ _PROFILES: Final = (_Profile(160, 3, 12), _Profile(80, 2, 9), _Profile(40, 1, 6)
 
 
 class _Node:
-    __slots__ = ("attrs", "children", "direct", "has_text", "protected", "tag")
+    __slots__ = ("attrs", "children", "direct", "has_text", "pinned", "protected", "tag")
 
     def __init__(self, tag: str, attrs: dict[str, str]) -> None:
         self.tag = tag
@@ -76,6 +100,7 @@ class _Node:
         self.direct = False  # the node itself (text/attributes) matches a hint
         self.protected = False  # the node or some descendant matches
         self.has_text = False
+        self.pinned = False  # the node's own strings are never cut nor trimmed (label neighbourhood)
 
 
 def _norm(text: str) -> str:
@@ -96,11 +121,15 @@ def is_hidden(tag: Tag) -> bool:
     return tag.name == "input" and str(attrs.get("type", "")).lower() == "hidden"
 
 
-def _clean_attrs(tag: Tag) -> dict[str, str]:
+def _clean_attrs(tag: Tag, *, mask: bool = False) -> dict[str, str]:
+    """Attributes worth keeping. ``mask=True`` masks each value BEFORE any cut or length filter: a truncated
+    e-mail address would no longer be recognized, and its local part would reach the LLM."""
     out: dict[str, str] = {}
     for raw_name, raw_value in tag.attrs.items():
         name = raw_name.lower()
         value = _norm(" ".join(raw_value) if isinstance(raw_value, list) else str(raw_value))
+        if mask and value:
+            value = mask_attribute(name, value)
         if name == "itemscope":
             out[name] = ""
         elif not value:
@@ -134,11 +163,137 @@ def _visible_text(tag: Tag) -> str:
     return _norm(" ".join(parts))
 
 
+def _live(node: PageElement) -> bool:
+    """A tag that survives pruning (not removed, not hidden) or a text node that is content."""
+    if isinstance(node, Tag):
+        return node.name not in REMOVED_TAGS and not is_hidden(node)
+    return isinstance(node, NavigableString) and not isinstance(node, _NON_CONTENT)
+
+
+def _live_children(tag: Tag) -> list[PageElement]:
+    return [c for c in tag.children if _live(c)]
+
+
+def _text_size(node: PageElement, cap: int) -> int:
+    """Characters of normalized text in the live subtree, counting stops once ``cap`` is exceeded."""
+    total = 0
+    stack: list[PageElement] = [node]
+    while stack and total <= cap:
+        current = stack.pop()
+        if isinstance(current, Tag):
+            stack.extend(reversed(_live_children(current)))
+        elif _live(current):
+            total += len(_norm(str(current)))
+    return total
+
+
+def _carries_information(node: PageElement) -> bool:
+    """False for punctuation/currency-only blocks (``:``, ``R$``): the value is not (only) there."""
+    text = node.get_text(" ") if isinstance(node, Tag) else str(node)
+    return any(ch.isalnum() for ch in CURRENCY.sub(" ", text))
+
+
+class _Neighbours:
+    """Finds, with the real (bs4) tree, the elements to protect around each ``label_hints`` match."""
+
+    def __init__(self, labels: Sequence[str], budget: int) -> None:
+        self._labels = labels
+        self._budget = budget
+        self.forced: set[int] = set()  # id() of tags that must survive (kept like a matched node)
+        self.pinned: set[int] = set()  # id() of tags whose own text strings must survive uncut
+
+    def collect(self, root: Tag) -> None:
+        stack: list[tuple[Tag, int]] = [(root, 0)]
+        while stack and self._budget > 0:
+            tag, depth = stack.pop()
+            if self._matches(tag):
+                self._protect_around(tag)
+            if depth < _HARD_DEPTH:
+                stack.extend((c, depth + 1) for c in reversed(_live_children(tag)) if isinstance(c, Tag))
+
+    def _matches(self, tag: Tag) -> bool:
+        own = " ".join(_norm(str(c)) for c in tag.children if _live(c) and isinstance(c, NavigableString))
+        haystack = f"{own} {' '.join(_clean_attrs(tag).values())}".lower()
+        return any(label in haystack for label in self._labels)
+
+    def _protect_around(self, label: Tag) -> None:
+        remaining = [min(_NEIGHBOUR_PER_MATCH, self._budget)]
+        spent_from = remaining[0]
+        for child in _live_children(label):  # a value written inside the label's own element
+            self._keep(child, label, remaining, 0)
+        branch: Tag = label
+        parent = label.parent
+        steps = 0
+        while isinstance(parent, Tag) and steps < _HARD_DEPTH:
+            siblings = [c for c in _live_children(parent) if c is branch or _text_size(c, 0) > 0]
+            if any(c is not branch for c in siblings):
+                self._keep_adjacent(parent, siblings, branch, remaining)
+                break
+            branch, parent, steps = parent, parent.parent, steps + 1
+        self._budget -= spent_from - remaining[0]
+
+    def _keep_adjacent(self, parent: Tag, siblings: list[PageElement], branch: Tag, remaining: list[int]) -> None:
+        index = next(i for i, c in enumerate(siblings) if c is branch)
+        for step in (-1, 1):
+            position, kept = index + step, 0
+            while 0 <= position < len(siblings) and kept < _NEIGHBOUR_SIBLINGS and remaining[0] > 0:
+                neighbour = siblings[position]
+                self._keep(neighbour, parent, remaining, 0)
+                kept += 1
+                if _carries_information(neighbour):
+                    break
+                position += step
+
+    def _keep(self, node: PageElement, parent: Tag, remaining: list[int], depth: int) -> None:
+        if not isinstance(node, Tag):
+            size = len(_norm(str(node)))
+            if 0 < size <= remaining[0]:
+                self.pinned.add(id(parent))
+                remaining[0] -= size
+            return
+        size = _text_size(node, remaining[0])
+        if size <= remaining[0]:
+            stack: list[Tag] = [node]
+            while stack:  # the whole subtree fits: keep it entirely
+                current = stack.pop()
+                self.forced.add(id(current))
+                self.pinned.add(id(current))
+                stack.extend(c for c in _live_children(current) if isinstance(c, Tag))
+            remaining[0] -= size
+        elif depth < _NEIGHBOUR_DESCENT:  # too big: keep, greedily, what fits of its children
+            before = remaining[0]
+            for child in _live_children(node):
+                self._keep(child, node, remaining, depth + 1)
+            if remaining[0] < before:  # never keep an empty shell
+                self.forced.add(id(node))
+
+
 class _Builder:
-    def __init__(self, hints: Sequence[str], profile: _Profile) -> None:
+    def __init__(
+        self,
+        hints: Sequence[str],
+        profile: _Profile,
+        *,
+        mask: bool = False,
+        forced: frozenset[int] = frozenset(),
+        pinned: frozenset[int] = frozenset(),
+    ) -> None:
         self._hints = tuple(h for h in (_norm(x).lower() for x in hints) if h)
         self._p = profile
+        self._mask = mask
+        self._forced = forced
+        self._pinned = pinned
         self.protected_nodes = 0
+
+    def _text(self, text: str) -> str:
+        return mask_text(text) if self._mask else text
+
+    def _cut_text(self, text: str, limit: int) -> str:
+        """Mask first, truncate afterwards (see ``_clean_attrs``)."""
+        return _cut(self._text(text), limit)
+
+    def _output_attrs(self, tag: Tag, attrs: dict[str, str]) -> dict[str, str]:
+        return _clean_attrs(tag, mask=True) if self._mask else attrs
 
     def _matches(self, text: str) -> bool:
         lowered = text.lower()
@@ -149,7 +304,8 @@ class _Builder:
             return None
         node = _Node(tag.name, _clean_attrs(tag))
         if depth >= _HARD_DEPTH:
-            node.children = [_cut(_visible_text(tag), self._p.max_text)]
+            node.attrs = self._output_attrs(tag, node.attrs)
+            node.children = [self._cut_text(_visible_text(tag), self._p.max_text)]
             node.has_text = bool(node.children[0])
             return node if node.has_text else None
 
@@ -169,10 +325,16 @@ class _Builder:
         node.direct = bool(self._hints) and (
             self._matches(" ".join(own_text)) or self._matches(" ".join(node.attrs.values()))
         )
+        node.attrs = self._output_attrs(tag, node.attrs)  # after matching: hints are looked for in the ORIGINAL content
+        node.pinned = id(tag) in self._pinned
+        keep_whole = node.direct or node.pinned
         children: list[_Node | str] = [
-            c if isinstance(c, _Node) or node.direct else _cut(c, self._p.max_text) for c in raw_children
+            c if isinstance(c, _Node) else (self._text(c) if keep_whole else self._cut_text(c, self._p.max_text))
+            for c in raw_children
         ]
-        node.protected = node.direct or any(isinstance(c, _Node) and c.protected for c in children)
+        node.protected = (
+            node.direct or id(tag) in self._forced or any(isinstance(c, _Node) and c.protected for c in children)
+        )
         node.has_text = any(isinstance(c, str) or c.has_text for c in children)
         if node.direct:
             self.protected_nodes += 1
@@ -180,7 +342,7 @@ class _Builder:
             return None
 
         if depth >= self._p.max_depth and not node.protected:
-            node.children = [_cut(_visible_text(tag), self._p.max_text)]
+            node.children = [self._cut_text(_visible_text(tag), self._p.max_text)]
             return node
         node.children = self._cap_repeats(children)
         if tag.name in {"div", "span"} and not node.attrs and not node.protected and len(node.children) == 1:
@@ -243,7 +405,7 @@ def _trim(node: _Node, total: list[int], limit: int) -> None:
         child = node.children[index]
         if isinstance(child, _Node) and child.protected:
             _trim(child, total, limit)
-        elif not node.direct or isinstance(child, _Node):
+        elif not (node.direct or node.pinned) or isinstance(child, _Node):
             total[0] -= len(_rendered(child))
             del node.children[index]
 
@@ -273,18 +435,34 @@ def compute_fingerprint(html: str) -> str:
     return _fingerprint(root if isinstance(root, Tag) else soup)
 
 
-def prune_dom(html: str, *, field_hints: Sequence[str] = (), max_chars: int = 12_000) -> PrunedDom:
-    """Prunes `html` keeping the nodes that contain any of `field_hints` (expected values/names)."""
+def prune_dom(
+    html: str,
+    *,
+    field_hints: Sequence[str] = (),
+    label_hints: Sequence[str] = (),
+    max_chars: int = 12_000,
+    mask: bool = False,
+) -> PrunedDom:
+    """Prunes `html` keeping the nodes that contain any of `field_hints` (expected values/names).
+
+    ``label_hints``: labels whose neighbourhood (where the value sits) is protected too; ``mask``: mask personal data.
+    """
     bytes_before = len(html.encode())
     tokens_before = estimate_tokens(html)
     soup = BeautifulSoup(html, "lxml")
     root = soup.body or soup
     fingerprint = _fingerprint(root if isinstance(root, Tag) else soup)
 
+    labels = tuple(h for h in (_norm(x).lower() for x in label_hints) if h)
+    neighbours = _Neighbours(labels, max_chars // _NEIGHBOUR_BUDGET_DIVISOR)
+    if labels and isinstance(root, Tag):
+        neighbours.collect(root)
+    forced, pinned = frozenset(neighbours.forced), frozenset(neighbours.pinned)
+
     chosen: _Node | None = None
-    builder = _Builder(field_hints, _PROFILES[0])
+    builder = _Builder(field_hints, _PROFILES[0], mask=mask, forced=forced, pinned=pinned)
     for profile in _PROFILES:
-        builder = _Builder(field_hints, profile)
+        builder = _Builder(field_hints, profile, mask=mask, forced=forced, pinned=pinned)
         built = builder.build(root, 0) if isinstance(root, Tag) else None
         chosen = built
         if built is None or len(_rendered(built)) <= max_chars:
@@ -295,7 +473,7 @@ def prune_dom(html: str, *, field_hints: Sequence[str] = (), max_chars: int = 12
         chosen = _Node("body", {})
     if title is not None and (text := _norm(title.get_text())):
         title_node = _Node("title", {})
-        title_node.children = [_cut(text, 160)]
+        title_node.children = [_cut(mask_text(text) if mask else text, 160)]
         chosen.children.insert(0, title_node)
 
     trimmed = False

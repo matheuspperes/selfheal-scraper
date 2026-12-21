@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://selfheal.dev/schemas/job_submission.schema.json",
+  "$defs": {
+    "ExtractionSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/FieldSpec"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        }
+      },
+      "required": [
+        "fields"
+      ],
+      "title": "ExtractionSpec",
+      "type": "object"
+    },
+    "FieldExpectation": {
+      "additionalProperties": false,
+      "description": "What the field's value must look like; enforced by code (never by the LLM).\n\n``pattern``: regex (Rust syntax, linear time) searched, unanchored, in the element's whitespace-normalized\nraw text before type conversion. ``near_text``: label that must sit next to the value; checked only while healing.",
+      "properties": {
+        "pattern": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pattern"
+        },
+        "near_text": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Near Text"
+        }
+      },
+      "title": "FieldExpectation",
+      "type": "object"
+    },
+    "FieldSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/FieldType"
+        },
+        "required": {
+          "default": true,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "expect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldExpectation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "FieldSpec",
+      "type": "object"
+    },
+    "FieldType": {
+      "enum": [
+        "string",
+        "integer",
+        "decimal",
+        "boolean"
+      ],
+      "title": "FieldType",
+      "type": "string"
+    },
+    "JobOptions": {
+      "additionalProperties": false,
+      "properties": {
+        "max_heal_attempts": {
+          "default": 2,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Max Heal Attempts",
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 30,
+          "maximum": 120,
+          "minimum": 1,
+          "title": "Timeout S",
+          "type": "integer"
+        },
+        "force_heal": {
+          "default": false,
+          "title": "Force Heal",
+          "type": "boolean"
+        }
+      },
+      "title": "JobOptions",
+      "type": "object"
+    },
+    "RenderMode": {
+      "enum": [
+        "http",
+        "browser",
+        "snapshot"
+      ],
+      "title": "RenderMode",
+      "type": "string"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "maxLength": 2048,
+          "pattern": "^https?://[^\\s/?#]+([/?#]\\S*)?$",
+          "title": "Url",
+          "type": "string"
+        },
+        "domain": {
+          "pattern": "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$",
+          "title": "Domain",
+          "type": "string"
+        },
+        "page_type": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Page Type",
+          "type": "string"
+        },
+        "render_mode": {
+          "$ref": "#/$defs/RenderMode",
+          "default": "http"
+        }
+      },
+      "required": [
+        "url",
+        "domain",
+        "page_type"
+      ],
+      "title": "Target",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Body of ``POST /jobs``: a :class:`JobRequest` plus, in snapshot mode, the page HTML.\n\n``snapshot`` is ``base64(gzip(html))`` (see ``selfheal_contracts.snapshot``). It is required exactly when\n``target.render_mode`` is ``snapshot`` and forbidden otherwise. It is deliberately NOT part of ``JobRequest``:\nthe request is stored in ``JobRecord.request`` and returned by ``GET /jobs/{id}``, while the HTML is kept apart,\nshort-lived, and never returned. The size limits and the encoding are enforced by the snapshot helpers.",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "idempotency_key": {
+      "pattern": "^[A-Za-z0-9._:-]{16,128}$",
+      "title": "Idempotency Key",
+      "type": "string"
+    },
+    "target": {
+      "$ref": "#/$defs/Target"
+    },
+    "extraction_spec": {
+      "$ref": "#/$defs/ExtractionSpec"
+    },
+    "options": {
+      "$ref": "#/$defs/JobOptions",
+      "default": {
+        "max_heal_attempts": 2,
+        "timeout_s": 30,
+        "force_heal": false
+      }
+    },
+    "snapshot": {
+      "anyOf": [
+        {
+          "maxLength": 174764,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Snapshot"
+    }
+  },
+  "required": [
+    "schema_version",
+    "idempotency_key",
+    "target",
+    "extraction_spec"
+  ],
+  "title": "JobSubmission",
+  "type": "object"
+}

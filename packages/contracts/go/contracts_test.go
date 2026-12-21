@@ -42,6 +42,8 @@ func newTarget(name string) any {
 	switch name {
 	case "job_request":
 		return new(JobRequest)
+	case "job_submission":
+		return new(JobSubmission)
 	case "job_message":
 		return new(JobMessage)
 	case "job_record":
@@ -62,8 +64,8 @@ func baseName(path string) string {
 // back, remain valid (guarantees the json tags do not drift from the contract).
 func TestValidExamplesRoundTripAgainstSchema(t *testing.T) {
 	files, _ := filepath.Glob(filepath.Join(validDir, "*.json"))
-	if len(files) != 5 {
-		t.Fatalf("esperava 5 exemplos válidos, achei %d", len(files))
+	if len(files) != 6 {
+		t.Fatalf("esperava 6 exemplos válidos, achei %d", len(files))
 	}
 	for _, file := range files {
 		name := baseName(file)
@@ -181,5 +183,36 @@ func TestFieldSpecOptionalMembers(t *testing.T) {
 	v := validatorFor(t, "job_request")
 	if errs := v.validate(v.root, generic, "$"); len(errs) > 0 {
 		t.Fatalf("%v\n%s", errs, raw)
+	}
+}
+
+// A snapshot submission is a JobRequest plus the HTML; without it the body is identical to a plain request.
+func TestJobSubmissionSnapshot(t *testing.T) {
+	snapshot := "H4sIAAAAAAAC/wMAAAAAAAAAAAA="
+	sub := JobSubmission{
+		JobRequest: JobRequest{
+			SchemaVersion:  SchemaVersion,
+			IdempotencyKey: "0123456789abcdef0123",
+			Target:         Target{URL: "https://bank.example.com/a", Domain: "bank.example.com", PageType: "account", RenderMode: RenderSnapshot},
+			ExtractionSpec: ExtractionSpec{Fields: []FieldSpec{{Name: "balance", Type: FieldDecimal, Required: true}}},
+			Options:        NewJobOptions(),
+		},
+		Snapshot: &snapshot,
+	}
+	raw, err := json.Marshal(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generic any
+	_ = json.Unmarshal(raw, &generic)
+	v := validatorFor(t, "job_submission")
+	if errs := v.validate(v.root, generic, "$"); len(errs) > 0 {
+		t.Fatalf("%v\n%s", errs, raw)
+	}
+	sub.Snapshot = nil
+	plain, _ := json.Marshal(sub)
+	want, _ := json.Marshal(sub.JobRequest)
+	if string(plain) != string(want) {
+		t.Fatalf("without snapshot the body must equal a plain request:\n%s\n%s", plain, want)
 	}
 }
