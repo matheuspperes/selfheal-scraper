@@ -10,6 +10,7 @@ from selfheal_contracts.models import (
     SCHEMA_VERSION,
     EventType,
     ExtractionSpec,
+    FieldExpectation,
     FieldSpec,
     FieldType,
     JobError,
@@ -27,14 +28,17 @@ from selfheal_contracts.models import (
     SelectorStrategy,
     Target,
 )
+from selfheal_contracts.textmatch import InvalidPatternError, check_pattern, matches_pattern
 from selfheal_contracts.ulid import is_ulid, new_ulid
 
 __all__ = [
     "SCHEMA_VERSION",
     "EventType",
     "ExtractionSpec",
+    "FieldExpectation",
     "FieldSpec",
     "FieldType",
+    "InvalidPatternError",
     "JobError",
     "JobEvent",
     "JobMessage",
@@ -49,11 +53,13 @@ __all__ = [
     "SelectorStatus",
     "SelectorStrategy",
     "Target",
+    "check_pattern",
     "event_sk",
     "format_ts",
     "idem_pk",
     "is_ulid",
     "job_pk",
+    "matches_pattern",
     "new_ulid",
     "selector_pk",
     "selector_sk",

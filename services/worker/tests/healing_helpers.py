@@ -29,7 +29,7 @@ V2_SELECTORS = {
     "price": '[data-testid="price"]',
     "in_stock": '[data-testid="availability"]',
 }
-_FIELD_RE = re.compile(r"Campo: `(\w+)`")
+_FIELD_RE = re.compile(r"Field: `(\w+)`")
 
 
 def proposal(selector: str, confidence: float = 0.9, rationale: str = "elemento estável") -> dict[str, Any]:
@@ -41,7 +41,7 @@ def field_router(mapping: Mapping[str, str | dict[str, Any]]) -> Callable[[FakeC
 
     def respond(call: FakeCall) -> dict[str, Any]:
         match = _FIELD_RE.search(call.prompt)
-        assert match is not None, "o prompt deve citar o campo"
+        assert match is not None, "the prompt must name the field"
         answer = mapping[match.group(1)]
         return proposal(answer) if isinstance(answer, str) else answer
 

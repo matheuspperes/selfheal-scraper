@@ -20,6 +20,7 @@ from pydantic import (
     model_validator,
 )
 
+from selfheal_contracts.textmatch import check_pattern
 from selfheal_contracts.ulid import ULID_PATTERN
 
 SCHEMA_VERSION: Final = "1.0"
@@ -124,10 +125,46 @@ class Target(ContractModel):
         return self
 
 
+def _reject_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("must not be blank")
+    return value
+
+
+def _valid_pattern(value: str) -> str:
+    _reject_blank(value)
+    return check_pattern(value)
+
+
+NonBlank = Annotated[str, AfterValidator(_reject_blank)]
+Description = Annotated[NonBlank, StringConstraints(min_length=1, max_length=300)]
+NearText = Annotated[NonBlank, StringConstraints(min_length=1, max_length=80)]
+ValuePattern = Annotated[str, StringConstraints(min_length=1, max_length=200), AfterValidator(_valid_pattern)]
+
+
+class FieldExpectation(ContractModel):
+    """What the field's value must look like; enforced by code (never by the LLM).
+
+    ``pattern``: regex (Rust syntax, linear time) searched, unanchored, in the element's whitespace-normalized
+    raw text before type conversion. ``near_text``: label that must sit next to the value; checked only while healing.
+    """
+
+    pattern: ValuePattern | None = None
+    near_text: NearText | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one(self) -> Self:
+        if self.pattern is None and self.near_text is None:
+            raise ValueError("expect needs at least one of: pattern, near_text")
+        return self
+
+
 class FieldSpec(ContractModel):
     name: Slug
     type: FieldType
     required: bool = True
+    description: Description | None = None  # guides the LLM only; validates nothing
+    expect: FieldExpectation | None = None
 
 
 class ExtractionSpec(ContractModel):

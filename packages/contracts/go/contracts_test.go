@@ -149,3 +149,37 @@ func TestJobStatusIsTerminal(t *testing.T) {
 		}
 	}
 }
+
+// Unset description/expect are omitted from the JSON (clients that do not use them send the same body as before);
+// when set they conform to the schema.
+func TestFieldSpecOptionalMembers(t *testing.T) {
+	plain, err := json.Marshal(FieldSpec{Name: "title", Type: FieldString, Required: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(plain) != `{"name":"title","type":"string","required":true}` {
+		t.Fatalf("unset optional members must be omitted, got %s", plain)
+	}
+
+	description, pattern, label := "Current balance", `R\$\s*\d`, "Saldo"
+	req := JobRequest{
+		SchemaVersion:  SchemaVersion,
+		IdempotencyKey: "0123456789abcdef0123",
+		Target:         Target{URL: "http://demo-target:8080/p", Domain: "demo-target", PageType: "account", RenderMode: RenderHTTP},
+		ExtractionSpec: ExtractionSpec{Fields: []FieldSpec{{
+			Name: "saldo", Type: FieldDecimal, Required: true, Description: &description,
+			Expect: &FieldExpectation{Pattern: &pattern, NearText: &label},
+		}}},
+		Options: NewJobOptions(),
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generic any
+	_ = json.Unmarshal(raw, &generic)
+	v := validatorFor(t, "job_request")
+	if errs := v.validate(v.root, generic, "$"); len(errs) > 0 {
+		t.Fatalf("%v\n%s", errs, raw)
+	}
+}

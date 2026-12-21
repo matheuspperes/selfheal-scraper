@@ -21,6 +21,42 @@
       "title": "ExtractionSpec",
       "type": "object"
     },
+    "FieldExpectation": {
+      "additionalProperties": false,
+      "description": "What the field's value must look like; enforced by code (never by the LLM).\n\n``pattern``: regex (Rust syntax, linear time) searched, unanchored, in the element's whitespace-normalized\nraw text before type conversion. ``near_text``: label that must sit next to the value; checked only while healing.",
+      "properties": {
+        "pattern": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pattern"
+        },
+        "near_text": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Near Text"
+        }
+      },
+      "title": "FieldExpectation",
+      "type": "object"
+    },
     "FieldSpec": {
       "additionalProperties": false,
       "properties": {
@@ -36,6 +72,31 @@
           "default": true,
           "title": "Required",
           "type": "boolean"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "expect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldExpectation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

@@ -405,3 +405,52 @@ def test_lambda_handler_end_to_end(
     assert handler_module.lambda_handler(event("GET", "/jobs", key=None), None)["statusCode"] == 401
     bad = handler_module.lambda_handler(event("POST", "/jobs", "!!!", b64=True), None)
     assert bad["statusCode"] == 400 and json.loads(bad["body"])["error"]["code"] == "INVALID_BODY_ENCODING"
+
+
+# ------------------------------------------------------------------ field description / expect
+def _saldo_field() -> dict[str, Any]:
+    return {
+        "name": "saldo",
+        "type": "decimal",
+        "description": "Current account balance, not the credit limit",
+        "expect": {"pattern": r"R\$\s*\d", "near_text": "Saldo"},
+    }
+
+
+def test_description_and_expect_survive_the_dynamodb_round_trip(call: Caller, job_payload: dict[str, Any]) -> None:
+    job_payload["extraction_spec"]["fields"].append(_saldo_field())
+    created = call("POST", "/jobs", job_payload)
+    assert created.status == 202
+    fetched = call("GET", f"/jobs/{created.body['job_id']}")
+    stored = fetched.body["request"]["extraction_spec"]["fields"][-1]
+    assert stored["description"] == "Current account balance, not the credit limit"
+    assert stored["expect"] == {"pattern": r"R\$\s*\d", "near_text": "Saldo"}
+    assert JobRecord.model_validate(fetched.body).request.extraction_spec.fields[-1].expect is not None
+
+
+def test_idempotent_replay_with_expectations_and_conflict_when_they_change(
+    call: Caller, job_payload: dict[str, Any]
+) -> None:
+    job_payload["extraction_spec"]["fields"].append(_saldo_field())
+    first = call("POST", "/jobs", job_payload)
+    again = call("POST", "/jobs", job_payload)
+    assert (first.status, again.status) == (202, 200)
+    job_payload["extraction_spec"]["fields"][-1]["expect"]["near_text"] = "Limite"
+    assert call("POST", "/jobs", job_payload).status == 409
+
+
+def test_request_without_new_fields_behaves_as_before(call: Caller, job_payload: dict[str, Any]) -> None:
+    first = call("POST", "/jobs", job_payload)
+    again = call("POST", "/jobs", job_payload)
+    assert (first.status, again.status) == (202, 200)
+    assert again.body["job_id"] == first.body["job_id"]
+
+
+@pytest.mark.parametrize("pattern", ["(unclosed", "(?=lookahead)", "   "])
+def test_invalid_expect_pattern_is_a_validation_error(call: Caller, job_payload: dict[str, Any], pattern: str) -> None:
+    field = _saldo_field()
+    field["expect"] = {"pattern": pattern}
+    job_payload["extraction_spec"]["fields"].append(field)
+    resp = call("POST", "/jobs", job_payload)
+    assert resp.status == 422 and resp.body["error"]["code"] == "VALIDATION_ERROR"
+    assert any(d["loc"].endswith("expect.pattern") for d in resp.body["error"]["details"])

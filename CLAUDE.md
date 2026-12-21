@@ -5,7 +5,8 @@ Portfolio project: when a site's layout changes and the selector breaks, the wor
 validates it deterministically against the full DOM, and safely promotes it.
 
 Language: **English** for everything in the repository — code, comments, docstrings, docs, ADRs, README and this file. Replies to the user in chat stay in Portuguese (pt-BR).
-Exception (legacy, not yet translated): user-visible strings — CLI output, error/log messages, event messages, the LLM prompt and validator messages — are still in Portuguese; the `replay` provider parses the Portuguese prompt (regex ``Campo: `name` ``), so translating the prompt requires updating replay and its tests together.
+Exception (legacy, not yet translated): user-visible strings — CLI output and error/log/event messages — are still in Portuguese. The LLM prompt (`heal-v2`) and the validator reasons are in English; the `replay` provider parses the prompt (regex ``Field: `name` ``), so changing that line requires updating replay and its tests together.
+New code is always in English, including comments and any new user-visible string; the exception covers only strings that already exist.
 User environment: Windows + **WSL2/Ubuntu**, project in `~/dev/selfheal`. Everything runs in WSL.
 
 ## Mandatory rules (apply to every change)
@@ -18,6 +19,23 @@ User environment: Windows + **WSL2/Ubuntu**, project in `~/dev/selfheal`. Everyt
 - Automated tests for every change; do not reduce coverage (worker ~95%).
 - When delivering: COMPLETE files (no `...`), the path of each file, validation commands, and an acceptance-criteria checklist.
 - Be economical: minimal, focused changes; do not reformat code that was not asked about.
+
+## Versioning (Git tags / GitHub releases)
+
+One version for the whole repository, `vMAJOR.MINOR.PATCH` (SemVer), taken from the conventional commit types in the PR:
+
+| Commit type | Bump | Example |
+|---|---|---|
+| `feat` | MINOR | `v0.1.0` → `v0.2.0` |
+| `fix`, `perf`, `refactor`, `build`, `chore` | PATCH | `v0.1.0` → `v0.1.1` |
+| `docs`, `test`, `ci`, `style` | none | — |
+| `feat!` / `fix!` / `BREAKING CHANGE:` | MINOR while in `0.x`, MAJOR from `1.0.0` on | `v0.2.0` → `v0.3.0` |
+
+- One bump per PR: the highest one among its commits. A MINOR bump resets PATCH to 0.
+- State the resulting version in the PR description. After the merge, create an annotated tag on `master`; never move or reuse a published tag.
+- The first tag is `v0.1.0` (the state of `master` after PR #1).
+- Independent of this version: the contracts' `schema_version` and the prompt's `PROMPT_VERSION`.
+- Creating and pushing tags or releases needs the user's confirmation.
 
 ## Architecture
 

@@ -20,7 +20,7 @@ DEMO_V2_SELECTORS: Mapping[str, str] = MappingProxyType(
         "in_stock": '[data-testid="availability"]',
     }
 )
-_FIELD = re.compile(r"Campo: `(\w+)`")
+_FIELD = re.compile(r"Field: `(\w+)`")
 
 
 class ReplayProvider:

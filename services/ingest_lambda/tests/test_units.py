@@ -13,7 +13,9 @@ from app.errors import IdempotencyConflict, RepositoryError, Unauthorized
 from app.logging_utils import JsonFormatter, get_logger, trace_id_var
 from app.metrics import summarize
 from app.repo import JobRepository, from_dynamo, request_hash, to_dynamo
+from app.routes import _hash_payload
 from botocore.exceptions import ClientError
+from selfheal_contracts import JobRequest
 
 from tests.conftest import API_KEY, TABLE
 
@@ -251,3 +253,44 @@ def test_sqs_publisher_wraps_client_errors(sqs: Any, queue_url: str) -> None:
     SqsJobPublisher(sqs, queue_url).publish(message)
     with pytest.raises(PublishError):
         SqsJobPublisher(sqs, queue_url + "-inexistente").publish(message)
+
+
+def test_request_hash_of_request_without_new_fields_is_unchanged() -> None:
+    # Literal computed with the code BEFORE description/expect existed: a client retry across the deploy must not
+    # hit an idempotency conflict. This body deliberately does not use the example file, which may evolve.
+    payload = {
+        "schema_version": "1.0",
+        "idempotency_key": "9f1c2a7be4d04a1f8c3e5b6a7d8e9f10",
+        "target": {
+            "url": "http://demo-target:8080/product/1",
+            "domain": "demo-target",
+            "page_type": "product_detail",
+            "render_mode": "http",
+        },
+        "extraction_spec": {
+            "fields": [
+                {"name": "title", "type": "string", "required": True},
+                {"name": "price", "type": "decimal", "required": True},
+                {"name": "in_stock", "type": "boolean", "required": False},
+            ]
+        },
+        "options": {"max_heal_attempts": 2, "timeout_s": 30, "force_heal": False},
+    }
+    digest = request_hash(_hash_payload(JobRequest.model_validate(payload)))
+    assert digest == "d49371a06b63e1b409e6ee4c08eed60a20da9f72a181b1749fd50966bc9886bd"
+
+
+def test_request_hash_changes_when_expectations_are_used() -> None:
+    base = {
+        "schema_version": "1.0",
+        "idempotency_key": "9f1c2a7be4d04a1f8c3e5b6a7d8e9f10",
+        "target": {"url": "http://demo-target:8080/p", "domain": "demo-target", "page_type": "p"},
+        "extraction_spec": {"fields": [{"name": "saldo", "type": "decimal"}]},
+    }
+    with_expect = {
+        **base,
+        "extraction_spec": {"fields": [{"name": "saldo", "type": "decimal", "expect": {"near_text": "Saldo"}}]},
+    }
+    hash_a = request_hash(_hash_payload(JobRequest.model_validate(base)))
+    hash_b = request_hash(_hash_payload(JobRequest.model_validate(with_expect)))
+    assert hash_a != hash_b

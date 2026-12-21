@@ -26,7 +26,7 @@ def _record(**overrides: Any) -> dict[str, Any]:
 # ------------------------------------------------------------------ JobRequest
 def test_job_request_roundtrip(job_request: dict[str, Any]) -> None:
     model = JobRequest.model_validate(job_request)
-    assert model.model_dump(mode="json") == job_request
+    assert model.model_dump(mode="json", exclude_none=True) == job_request
 
 
 def test_job_request_options_default(job_request: dict[str, Any]) -> None:
