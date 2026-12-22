@@ -243,6 +243,14 @@
           },
           "title": "Healed Fields",
           "type": "array"
+        },
+        "llm_fields": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Llm Fields",
+          "type": "array"
         }
       },
       "required": [

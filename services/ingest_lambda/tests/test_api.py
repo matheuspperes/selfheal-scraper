@@ -9,7 +9,7 @@ from app.repo import JobRepository
 from app.routes import Dependencies, IngestService
 from selfheal_contracts import JobMessage, JobRecord
 
-from tests.conftest import API_KEY, FIXED_NOW, Caller
+from tests.conftest import API_KEY, FIXED_NOW, TABLE, Caller
 
 
 def _queue_messages(sqs: Any, queue_url: str) -> list[dict[str, Any]]:
@@ -270,6 +270,21 @@ def test_get_job_and_404s(call: Caller, job_payload: dict[str, Any]) -> None:
     assert call("GET", "/jobs/01JD8Z3Q5R7T9V1W2X3Y4Z5A6B").status == 404
     not_found = call("GET", "/jobs/not-a-ulid")
     assert not_found.status == 404 and not_found.body["error"]["code"] == "NOT_FOUND"
+
+
+def test_get_job_returns_the_llm_fields_of_a_finished_job(
+    call: Caller, dynamodb: Any, job_payload: dict[str, Any]
+) -> None:
+    created = call("POST", "/jobs", job_payload).body
+    result = {"data": {}, "selectors_used": {"a": "x", "b": "y"}, "healed_fields": ["a", "b"], "llm_fields": ["a"]}
+    dynamodb.Table(TABLE).update_item(
+        Key={"PK": f"JOB#{created['job_id']}", "SK": "META"},
+        UpdateExpression="SET #r = :r, #s = :s",
+        ExpressionAttributeNames={"#r": "result", "#s": "status"},
+        ExpressionAttributeValues={":r": result, ":s": "HEALED"},
+    )
+    got = call("GET", f"/jobs/{created['job_id']}").body
+    assert got["result"]["healed_fields"] == ["a", "b"] and got["result"]["llm_fields"] == ["a"]
 
 
 # ------------------------------------------------------------------ GET /jobs/{id}/events

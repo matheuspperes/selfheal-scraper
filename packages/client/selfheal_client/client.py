@@ -21,6 +21,7 @@ from selfheal_contracts import (
     FieldExpectation,
     FieldSpec,
     FieldType,
+    JobOptions,
     JobRecord,
     JobStatus,
     JobSubmission,
@@ -48,6 +49,7 @@ log = logging.getLogger("selfheal_client")
 TERMINAL: Final = frozenset({JobStatus.SUCCEEDED, JobStatus.HEALED, JobStatus.FAILED})
 RETRY_AFTER_CAP_S: Final = 10.0
 MAX_ERROR_TEXT: Final = 200
+MAX_HEAL_ATTEMPTS: Final = 5  # the API accepts 0..5; 0 would disable healing, which makes no sense for a heal call
 
 
 @dataclass(frozen=True)
@@ -76,7 +78,9 @@ class Field:
 
 @dataclass(frozen=True)
 class HealOutcome:
-    """What a heal call returned. ``healed_fields`` are the fields the LLM promoted a new selector for in this job;
+    """What a heal call returned. ``healed_fields`` are the fields the worker repaired in this job, whatever the
+    source: a new LLM proposal, or a selector reused from the shared store (no LLM call). ``llm_fields`` is the subset
+    whose selector the LLM proposed in this job; it is empty when talking to a server that predates the field.
     ``selectors`` has EVERY requested field (a stored selector that still works is returned without any LLM call)."""
 
     selectors: Mapping[str, str]
@@ -84,6 +88,7 @@ class HealOutcome:
     job_id: str
     trace_id: str
     elapsed_s: float
+    llm_fields: tuple[str, ...] = ()
 
 
 def _validated[T](build: Callable[[], T]) -> T:
@@ -167,15 +172,20 @@ class SelfHealClient:
         page_type: str,
         fields: Sequence[FieldSpec | Field],
         timeout_s: float = 60.0,
+        max_heal_attempts: int = 2,
     ) -> HealOutcome:
         """Asks selfheal for working selectors for ``fields`` on the page the caller is on right now.
 
         Submits the page's HTML (see ``capture_html``), waits for the job and verifies on the LIVE page that every
         returned selector matches exactly one element (and, when a field has ``expect.pattern``, that its text
-        matches). Raises ``HealFailedError``, ``HealTimeoutError``, ``SelectorNotUsableError``, ``ApiError``...
+        matches). ``max_heal_attempts`` (1..5) is how many proposals the worker may try per field: more attempts mean
+        more LLM calls per heal. Raises ``HealFailedError``, ``HealTimeoutError``, ``SelectorNotUsableError``,
+        ``ApiError``...
         """
         if timeout_s <= 0:
             raise ConfigurationError("timeout_s must be positive")
+        if not 1 <= max_heal_attempts <= MAX_HEAL_ATTEMPTS:
+            raise ConfigurationError(f"max_heal_attempts must be between 1 and {MAX_HEAL_ATTEMPTS}")
         specs = [f.spec() if isinstance(f, Field) else f for f in fields]
         if not specs:
             raise ConfigurationError("fields must not be empty")
@@ -183,7 +193,7 @@ class SelfHealClient:
         if domain != host:
             raise ConfigurationError("domain must be the host of the page URL (lower case, without port)")
         started = self._clock()
-        body = self._submission(page, url, domain, page_type, specs)
+        body = self._submission(page, url, domain, page_type, specs, max_heal_attempts)
         job = self._submit(body)
         log.info("heal_submitted", extra={"job_id": job.job_id, "trace_id": job.trace_id})
         job = self._wait(job, started + timeout_s)
@@ -199,6 +209,7 @@ class SelfHealClient:
             )
         selectors = self._live_checked(page, specs, dict(job.result.selectors_used) if job.result else {})
         healed = tuple(job.result.healed_fields) if job.result else ()
+        llm = tuple(job.result.llm_fields) if job.result else ()
         log.info(
             "heal_done",
             extra={
@@ -208,13 +219,28 @@ class SelfHealClient:
                 "field_count": len(selectors),
             },
         )
-        return HealOutcome(selectors, healed, job.job_id, job.trace_id, round(self._clock() - started, 3))
+        return HealOutcome(selectors, healed, job.job_id, job.trace_id, round(self._clock() - started, 3), llm)
 
     def reader(
-        self, page: PageLike, *, domain: str, page_type: str, wait_s: float = 2.0, heal_timeout_s: float = 60.0
+        self,
+        page: PageLike,
+        *,
+        domain: str,
+        page_type: str,
+        wait_s: float = 2.0,
+        heal_timeout_s: float = 60.0,
+        max_heal_attempts: int = 2,
     ) -> "PageReader":
         """A reader that remembers, for this page type, the selectors it had to heal (in memory only)."""
-        return PageReader(self, page, domain=domain, page_type=page_type, wait_s=wait_s, heal_timeout_s=heal_timeout_s)
+        return PageReader(
+            self,
+            page,
+            domain=domain,
+            page_type=page_type,
+            wait_s=wait_s,
+            heal_timeout_s=heal_timeout_s,
+            max_heal_attempts=max_heal_attempts,
+        )
 
     def live_reader(self, page: PageLike) -> LiveReader:
         """Reads the live page with this client's sleep/clock (used by ``heal`` and ``PageReader``)."""
@@ -222,7 +248,7 @@ class SelfHealClient:
 
     # ------------------------------------------------------------------ submission
     def _submission(
-        self, page: PageLike, url: str, domain: str, page_type: str, specs: list[FieldSpec]
+        self, page: PageLike, url: str, domain: str, page_type: str, specs: list[FieldSpec], max_heal_attempts: int
     ) -> dict[str, Any]:
         html = capture_html(page)
         try:
@@ -236,6 +262,7 @@ class SelfHealClient:
                 target=Target(url=url, domain=domain, page_type=page_type, render_mode=RenderMode.SNAPSHOT),
                 extraction_spec=ExtractionSpec(fields=specs),
                 snapshot=snapshot,
+                options=JobOptions(max_heal_attempts=max_heal_attempts),
             )
         )
         return submission.model_dump(mode="json")
@@ -254,7 +281,9 @@ class SelfHealClient:
     @staticmethod
     def _job(response: httpx.Response) -> JobRecord:
         try:
-            return JobRecord.model_validate(response.json())
+            # responses ignore unknown keys (at any depth) so additive API fields never break an existing client;
+            # requests stay strict (JobSubmission keeps extra="forbid")
+            return JobRecord.model_validate(response.json(), extra="ignore")
         except (ValueError, ValidationError):
             raise ApiError("the API returned an unexpected job payload", status=response.status_code) from None
 
@@ -346,6 +375,7 @@ class PageReader:
     page_type: str
     wait_s: float = 2.0
     heal_timeout_s: float = 60.0
+    max_heal_attempts: int = 2
     last_heal: HealOutcome | None = field(default=None, init=False)
     _selectors: dict[str, str] = field(default_factory=dict, init=False, repr=False)
 
@@ -369,6 +399,7 @@ class PageReader:
             page_type=self.page_type,
             fields=[spec],
             timeout_s=self.heal_timeout_s,
+            max_heal_attempts=self.max_heal_attempts,
         )
         self.last_heal = outcome
         selector = outcome.selectors[spec.name]

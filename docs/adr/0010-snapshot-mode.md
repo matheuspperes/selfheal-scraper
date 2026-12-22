@@ -28,8 +28,12 @@ tried first (a job can succeed without AI), then healing, the single-flight lock
 - **Idempotency.** gzip bytes are not deterministic, so the request hash includes the sha256 of the **decompressed** HTML. The
   same HTML compressed differently is an idempotent replay; different HTML under the same key is a 409. The hash of the
   other modes is unchanged.
-- **No values in the result.** A snapshot job returns `result.data = {}` (with `selectors_used` and `healed_fields` as usual):
+- **No values in the result.** A snapshot job returns `result.data = {}` (with `selectors_used`, `healed_fields` and `llm_fields` as usual):
   the client reads the value on its own page with the selector it got. This also keeps page values out of the job record.
+- **Upgrade (v0.4.0, `result.llm_fields`).** The contract models forbid unknown keys, so a client older than v0.4.0
+  rejects a response with `llm_fields` (`ApiError`). Upgrade the client together with the server; from v0.4.0 the client
+  ignores unknown response fields. Deploy the ingest Lambda before (or with) the worker: the Lambda validates stored job
+  records strictly (`app/repo.py`, `get_job`), so an older Lambda fails on records a newer worker wrote.
 - **No confirmation delay.** The HTML cannot change and the client already saw the breakage, so a failing stored selector goes
   straight to healing instead of waiting for a second extraction.
 

@@ -233,6 +233,8 @@ class JobResult(ContractModel):
     data: dict[str, Scalar]
     selectors_used: dict[str, str] = {}
     healed_fields: list[str] = []
+    # Fields whose selector the LLM proposed in this job (a subset of ``healed_fields``; the rest were reused).
+    llm_fields: list[str] = []
 
 
 class JobError(ContractModel):

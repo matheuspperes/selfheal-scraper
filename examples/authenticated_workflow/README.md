@@ -76,5 +76,6 @@ what the first one left. The v1 reads never call selfheal, so the store is never
 | nothing (first run) | cache miss, the LLM proposes, the validator checks, v2 selectors are promoted | `healed: YES` |
 | the v2 selectors (second run) | they already fit the page: the job succeeds with **no LLM call**; you still get the selectors | `healed: no (selector from the shared store...)` |
 | v1 selectors, or any that do not fit the page | they fail on the snapshot, the LLM proposes, v2 selectors are promoted | `healed: YES` |
+| an older selector that fits the page again (a layout seen before), or one a concurrent job just promoted | the job is `HEALED` but the LLM is not called | `healed: no (selector reused from the shared store, no LLM call)` |
 
 Both outcomes pass. To see the first row again, use a fresh stack (`make down && make up`) or another `--demo-url` host name.

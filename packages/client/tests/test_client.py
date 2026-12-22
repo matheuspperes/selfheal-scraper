@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 import pytest
 from playwright.sync_api import Error as PlaywrightError
+from pydantic import ValidationError
 from selfheal_client import (
     ApiError,
     ConfigurationError,
@@ -18,7 +19,7 @@ from selfheal_client import (
     SnapshotCaptureError,
     SnapshotTooLargeError,
 )
-from selfheal_contracts import FieldType, JobStatus, decode_snapshot
+from selfheal_contracts import FieldType, JobStatus, JobSubmission, decode_snapshot, encode_snapshot
 
 from tests.helpers import (
     JOB_ID,
@@ -109,6 +110,65 @@ def test_heal_submits_the_snapshot_polls_and_returns_the_checked_selectors(clock
     assert [r.method for r in api.requests] == ["POST", "GET", "GET"]
     assert str(api.requests[1].url) == f"https://api.test/jobs/{JOB_ID}"
     assert len(page.evaluated) == 1
+
+
+def test_llm_fields_tell_llm_proposals_from_reused_selectors(clock: Clock, page: FakePage) -> None:
+    both = job_body("HEALED", selectors={"balance": ".new-balance"}, healed=["balance"], llm=["balance"])
+    reused = job_body("HEALED", selectors={"balance": ".new-balance"}, healed=["balance"], llm=[])
+    for body, expected in ((both, ("balance",)), (reused, ()), (DONE, ())):  # DONE: no llm_fields key (old server)
+        outcome = make_client(FakeApi(respond(202, body)), clock).heal(page, **heal_args())
+        assert outcome.healed_fields == ("balance",) and outcome.llm_fields == expected
+
+
+def test_unknown_response_fields_are_ignored_at_any_depth(clock: Clock, page: FakePage) -> None:
+    body = dict(DONE)
+    body["future_top_level"] = {"a": 1}
+    body["result"] = {**DONE["result"], "future_result_field": ["x"]}
+    body["request"] = {**DONE["request"], "target": {**DONE["request"]["target"], "future_target": 1}}
+    outcome = make_client(FakeApi(respond(202, body)), clock).heal(page, **heal_args())
+    assert outcome.healed_fields == ("balance",)
+
+
+def test_an_invalid_job_payload_is_still_an_api_error_even_with_unknown_fields(clock: Clock, page: FakePage) -> None:
+    body = {k: v for k, v in DONE.items() if k != "job_id"}
+    body["future_top_level"] = 1
+    with pytest.raises(ApiError, match="unexpected job payload"):
+        make_client(FakeApi(respond(202, body)), clock).heal(page, **heal_args())
+    wrong_type = {**DONE, "version": "one"}
+    with pytest.raises(ApiError, match="unexpected job payload"):
+        make_client(FakeApi(respond(202, wrong_type)), clock).heal(page, **heal_args())
+
+
+def test_requests_stay_strict_about_unknown_keys() -> None:
+    with pytest.raises(ValidationError):
+        JobSubmission.model_validate({"future": 1})
+    valid = JobSubmission.model_validate(
+        {
+            "schema_version": "1.0",
+            "idempotency_key": "selfheal-client-0123456789abcdef",
+            "target": {"url": "https://a.test/x", "domain": "a.test", "page_type": "p", "render_mode": "snapshot"},
+            "extraction_spec": {"fields": [{"name": "f", "type": "string"}]},
+            "snapshot": encode_snapshot("<html></html>"),
+        }
+    )
+    with pytest.raises(ValidationError):
+        JobSubmission.model_validate({**valid.model_dump(mode="json"), "future": 1})
+
+
+def test_max_heal_attempts_is_sent_and_defaults_to_two(clock: Clock, page: FakePage) -> None:
+    api = FakeApi(respond(202, DONE))
+    client = make_client(api, clock)
+    client.heal(page, **heal_args())
+    client.heal(page, **heal_args(max_heal_attempts=5))
+    assert [b["options"]["max_heal_attempts"] for b in api.bodies()[:2]] == [2, 5]
+
+
+@pytest.mark.parametrize("attempts", [0, 6, -1])
+def test_max_heal_attempts_out_of_range_is_a_configuration_error(clock: Clock, page: FakePage, attempts: int) -> None:
+    api = FakeApi(respond(202, DONE))
+    with pytest.raises(ConfigurationError, match="max_heal_attempts"):
+        make_client(api, clock).heal(page, **heal_args(max_heal_attempts=attempts))
+    assert api.requests == []
 
 
 def test_heal_accepts_contract_field_specs_too(clock: Clock, page: FakePage) -> None:

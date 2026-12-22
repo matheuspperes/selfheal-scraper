@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 import run
-from selfheal_client import SelfHealClient, SelfHealError
+from selfheal_client import HealOutcome, SelfHealClient, SelfHealError
 
 from tests.fakes import API_KEY, JOB_ID, TRACE, FakeDemo, FakeIngest, FakeSite, make_client
 
@@ -135,6 +135,12 @@ def test_an_unknown_original_layout_is_restored_as_v1() -> None:
 # ------------------------------------------------------------------ reports
 def test_heal_labels() -> None:
     assert run.heal_label(None).startswith("no")
+    llm = HealOutcome({"balance": ".b"}, ("balance",), "J1", "T1", 1.0, ("balance",))
+    assert run.heal_label(llm).startswith("YES") and "J1" in run.heal_label(llm)
+    reused = HealOutcome({"balance": ".b"}, ("balance",), "J2", "T2", 1.0, ())
+    assert run.heal_label(reused).startswith("no") and "reused" in run.heal_label(reused)
+    stored = HealOutcome({"balance": ".b"}, (), "J3", "T3", 1.0, ())
+    assert run.heal_label(stored).startswith("no") and "reused" not in run.heal_label(stored)
     reading = run.Reading("balance", "R$ 1,00", None, 0.25)
     assert run.format_reading(reading).endswith("0.2s") or run.format_reading(reading).endswith("0.3s")
 

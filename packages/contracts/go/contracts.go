@@ -151,6 +151,7 @@ type JobResult struct {
 	Data          map[string]any    `json:"data"`
 	SelectorsUsed map[string]string `json:"selectors_used"`
 	HealedFields  []string          `json:"healed_fields"`
+	LLMFields     []string          `json:"llm_fields"`
 }
 
 type JobError struct {

@@ -139,3 +139,13 @@ def test_a_heal_that_is_not_usable_after_all_raises(clock: Clock) -> None:
     with pytest.raises(SelectorNotUsableError):
         reader.text(BALANCE)
     assert reader.selectors == {}
+
+
+def test_the_reader_passes_max_heal_attempts_to_the_heal_call(clock: Clock) -> None:
+    page = FakePage(clock, {NEW: ["R$ 1.234,56"]})
+    api = FakeApi(respond(202, HEALED))
+    reader = make_client(api, clock).reader(
+        page, domain="bank.test", page_type="statement", wait_s=0.2, max_heal_attempts=4
+    )
+    reader.text(BALANCE)
+    assert api.bodies()[0]["options"]["max_heal_attempts"] == 4

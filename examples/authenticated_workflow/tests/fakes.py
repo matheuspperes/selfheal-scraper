@@ -125,7 +125,7 @@ def job_body(status: str, selectors: dict[str, str], healed: list[str]) -> dict[
                        "render_mode": "snapshot"},
             "extraction_spec": {"fields": [{"name": "balance", "type": "decimal"}]},
         },
-        "result": {"data": {}, "selectors_used": selectors, "healed_fields": healed},
+        "result": {"data": {}, "selectors_used": selectors, "healed_fields": healed, "llm_fields": healed},
         "created_at": NOW, "updated_at": NOW, "version": 1,
     }  # fmt: skip
 

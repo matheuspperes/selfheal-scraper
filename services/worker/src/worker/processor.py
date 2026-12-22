@@ -368,6 +368,7 @@ class JobProcessor:
                 data={} if snapshot else outcome.data,  # the client reads the values on its own page
                 selectors_used=outcome.selectors_used,
                 healed_fields=sorted(healed),
+                llm_fields=sorted(name for name, h in healed.items() if h.source == "llm"),
             )
         raise SelectorBrokenError([])  # unreachable: the loop always returns or raises
 
