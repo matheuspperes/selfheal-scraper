@@ -107,6 +107,17 @@ def test_retry_after_invalid_proposal_feeds_validator_feedback_into_the_prompt( 
     assert validated == [False, True]
 
 
+def test_shorter_selector_hint_reaches_the_next_prompt_and_heals(  # type: ignore[no-untyped-def]
+    clients, settings, cache, states, events
+) -> None:
+    html = '<body><main><div><div><div><div><b class="amount">R$ 10,00</b></div></div></div></div></main></body>'
+    provider = FakeProvider(proposal("main div div div div .amount"), proposal(".amount"))
+    rig = rig_for(provider, clients, settings, cache, states, events)
+    result, _ = run(rig, html)
+    assert "passes every check: .amount; propose it" in rig.provider.calls[1].prompt
+    assert result.record is not None and result.record.selector == ".amount" and result.attempts == 2
+
+
 def test_never_right_exhausts_attempts_without_promoting(clients, settings, cache, states, events) -> None:  # type: ignore[no-untyped-def]
     rig = rig_for(
         FakeProvider(proposal("span.price"), proposal("p.cost"), proposal("b.cost")),

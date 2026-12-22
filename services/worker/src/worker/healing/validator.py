@@ -8,15 +8,20 @@ A selector is only promoted if ALL conditions hold:
      (same logic as the extractor, which is called here);
   5. ``expect.near_text`` (if set) is the label next to the element (see ``near_text_reason``);
   6. cross-check: the element's text appears in the page's visible text.
+A rejected selector may get a deterministic hint naming a shorter piece of itself (``shorter_selector_hint``);
+it is never applied: the LLM has to propose it.
 The parser is the extractor's (html.parser): what validates here extracts the same in production.
 """
 
 import re
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
+from itertools import islice
 
 from bs4 import BeautifulSoup
 from bs4.element import NavigableString, PageElement, Tag
 from selfheal_contracts import ExtractionSpec, FieldSpec, matches_pattern
+from soupsieve import SelectorSyntaxError
 
 from worker.errors import SelectorBrokenError
 from worker.healing.heuristics import is_hash_like
@@ -29,9 +34,12 @@ MAX_ELEMENT_TEXT = 500
 MAX_COMPOUNDS = 5
 MAX_SELECTOR_LENGTH = 300
 MAX_AMBIGUITY_CANDIDATES = 20
+MAX_SHORTER_CANDIDATES = 12
+MAX_HINT_VALIDATIONS = 3
 _QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 _CLASS = re.compile(r"\.(-?[_a-zA-Z][\w-]*)")
 _ID = re.compile(r"#(-?[_a-zA-Z][\w-]*)")
+_ANCHOR = re.compile(r"[.#\[]")
 _NTH = re.compile(r":nth-(?:last-)?(?:child|of-type)\(", re.IGNORECASE)
 _TEXT_PSEUDO = re.compile(r":(?:-soup-contains(?:-own)?|contains)\(", re.IGNORECASE)
 _BAD_TAGS = frozenset({"html", "body", "head"})
@@ -58,15 +66,14 @@ def snippet(text: str, limit: int = 40, *, mask: bool = False) -> str:
     return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
 
 
-def split_compounds(selector: str) -> list[str]:
-    """Splits into compounds by combinators (space, >, +, ~) ignoring brackets, parentheses and quotes."""
-    parts: list[str] = []
-    current: list[str] = []
+def _top_level_spans(selector: str, is_separator: Callable[[str], bool]) -> list[tuple[int, int]]:
+    """(start, end) of the non-empty pieces between separators found outside brackets, parentheses and quotes."""
+    spans: list[tuple[int, int]] = []
+    start = 0
     depth = 0
     quote = ""
-    for ch in selector:
+    for index, ch in enumerate(selector):
         if quote:
-            current.append(ch)
             quote = "" if ch == quote else quote
             continue
         if ch in "\"'":
@@ -75,15 +82,43 @@ def split_compounds(selector: str) -> list[str]:
             depth += 1
         elif ch in "])":
             depth -= 1
-        if depth == 0 and (ch.isspace() or ch in ">+~"):
-            if current:
-                parts.append("".join(current))
-                current = []
-            continue
-        current.append(ch)
-    if current:
-        parts.append("".join(current))
-    return parts
+        if depth == 0 and is_separator(ch):
+            spans.append((start, index))
+            start = index + 1
+    spans.append((start, len(selector)))
+    return [(begin, end) for begin, end in spans if end > begin]
+
+
+def _is_combinator(ch: str) -> bool:
+    return ch.isspace() or ch in ">+~"
+
+
+def split_compounds(selector: str) -> list[str]:
+    """Splits into compounds by combinators (space, >, +, ~) ignoring brackets, parentheses and quotes."""
+    return [selector[begin:end] for begin, end in _top_level_spans(selector, _is_combinator)]
+
+
+def _branch_candidates(branch: str) -> Iterator[str]:
+    """Shorter pieces of one selector (no top-level commas), most preferred first."""
+    spans = _top_level_spans(branch, _is_combinator)
+    if not spans:
+        return
+    compounds = [branch[begin:end] for begin, end in spans]
+    last = compounds[-1]
+    yield last
+    for other in reversed(compounds[:-1]):
+        yield f"{other} {last}"
+    for size in (2, 3):
+        if len(spans) >= size:
+            yield branch[spans[-size][0] : spans[-1][1]]  # original combinators
+
+
+def _shorter_candidates(selector: str) -> list[str]:
+    """Selectors built only from pieces of the proposal itself, never from page content."""
+    branches = [selector[begin:end] for begin, end in _top_level_spans(selector, lambda ch: ch == ",")]
+    unique = dict.fromkeys(candidate for branch in branches for candidate in _branch_candidates(branch))
+    unique.pop(selector, None)
+    return list(unique)[:MAX_SHORTER_CANDIDATES]
 
 
 def check_fragility(selector: str) -> list[str]:
@@ -215,22 +250,20 @@ def _visible_page_text(soup: BeautifulSoup) -> str:
     return normalize_text(" ".join(parts))
 
 
-def validate_selector(
-    html: str, field: FieldSpec, selector: str, *, strategy: str = "css", mask: bool = False
-) -> ValidationResult:
-    """Validates on the full DOM. ``mask=True`` (snapshot jobs): reasons quote masked page excerpts only."""
-    if strategy != "css":
-        return ValidationResult.invalid("only CSS selectors are supported (strategy='css')")
-    selector = selector.strip()
-    if not selector or len(selector) > MAX_SELECTOR_LENGTH:
-        return ValidationResult.invalid(f"empty selector or longer than {MAX_SELECTOR_LENGTH} characters")
-
-    soup = BeautifulSoup(html, "html.parser")
+def _validate(
+    html: str, soup: BeautifulSoup, field: FieldSpec, selector: str, *, mask: bool
+) -> tuple[ValidationResult, list[Tag] | None]:
+    """Full validation without hints. Also returns the matched elements (None: invalid CSS)."""
     try:
         matches = soup.select(selector)
     except Exception as exc:  # soupsieve.SelectorSyntaxError and the like
-        return ValidationResult.invalid(f"invalid CSS selector: {str(exc).splitlines()[0]}")
+        return ValidationResult.invalid(f"invalid CSS selector: {str(exc).splitlines()[0]}"), None
+    return _validate_matches(html, soup, field, selector, matches, mask=mask), matches
 
+
+def _validate_matches(
+    html: str, soup: BeautifulSoup, field: FieldSpec, selector: str, matches: list[Tag], *, mask: bool
+) -> ValidationResult:
     reasons = check_fragility(selector)
     count = len(matches)
     if count == 0:
@@ -282,3 +315,74 @@ def validate_selector(
             "cross-check failed: the element text does not appear in the visible page text", match_count=1
         )
     return ValidationResult(ok=True, value=outcome.data.get(field.name), match_count=1)
+
+
+def _prefiltered_candidates(
+    soup: BeautifulSoup, field: FieldSpec, selector: str, matches: list[Tag] | None
+) -> Iterator[str]:
+    """Cheap checks on the already parsed page: stable, valid, unique and, when known, the same element."""
+    target = matches[0] if matches and len(matches) == 1 else None
+    if target is None and (field.expect is None or field.expect.near_text is None):
+        return  # nothing independent from the proposal would confirm the element
+    for candidate in _shorter_candidates(selector):
+        if check_fragility(candidate) or not _ANCHOR.search(candidate):  # a bare tag is unique only by chance
+            continue
+        try:
+            found = soup.select(candidate)
+        except (SelectorSyntaxError, ValueError, NotImplementedError):
+            continue
+        if len(found) == 1 and (target is None or found[0] is target):
+            yield candidate
+
+
+def shorter_selector_hint(
+    html: str,
+    soup: BeautifulSoup,
+    field: FieldSpec,
+    selector: str,
+    matches: list[Tag] | None,
+    *,
+    mask: bool = False,
+) -> str | None:
+    """Deterministic hint for a rejected selector: a shorter piece of it that passes every check.
+
+    It never makes the proposal valid. It quotes only pieces of the proposal (no page text: safe with masking).
+    """
+    candidates = _prefiltered_candidates(soup, field, selector, matches)
+    for candidate in islice(candidates, MAX_HINT_VALIDATIONS):
+        result, _ = _validate(html, soup, field, candidate, mask=mask)
+        if result.ok:
+            return (
+                f"a shorter selector matches exactly 1 element and passes every check: {candidate}; "
+                "propose it if that element holds the described value"
+            )
+    return None
+
+
+def _wants_hint(selector: str, matches: list[Tag] | None) -> bool:
+    """Nothing matched (or invalid CSS), or one element refused at least for fragility.
+
+    Several matches are covered by ``ambiguity_advice``.
+    """
+    return not matches or (len(matches) == 1 and bool(check_fragility(selector)))
+
+
+def validate_selector(
+    html: str, field: FieldSpec, selector: str, *, strategy: str = "css", mask: bool = False, hint: bool = True
+) -> ValidationResult:
+    """Validates on the full DOM. ``mask=True`` (snapshot jobs): reasons quote masked page excerpts only.
+
+    ``hint=False`` skips the search for a shorter selector, for callers that only read ``ok``.
+    """
+    if strategy != "css":
+        return ValidationResult.invalid("only CSS selectors are supported (strategy='css')")
+    selector = selector.strip()
+    if not selector or len(selector) > MAX_SELECTOR_LENGTH:
+        return ValidationResult.invalid(f"empty selector or longer than {MAX_SELECTOR_LENGTH} characters")
+
+    soup = BeautifulSoup(html, "html.parser")
+    result, matches = _validate(html, soup, field, selector, mask=mask)
+    if not hint or result.ok or not _wants_hint(selector, matches):
+        return result
+    advice = shorter_selector_hint(html, soup, field, selector, matches, mask=mask)
+    return result if advice is None else replace(result, reasons=(*result.reasons, advice))

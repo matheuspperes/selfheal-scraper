@@ -1,6 +1,18 @@
+from typing import Any
+
 import pytest
 from selfheal_contracts import FieldSpec
-from worker.healing.validator import check_fragility, snippet, split_compounds, validate_selector
+from worker.healing import validator
+from worker.healing.validator import (
+    MAX_HINT_VALIDATIONS,
+    MAX_SHORTER_CANDIDATES,
+    ValidationResult,
+    _shorter_candidates,
+    check_fragility,
+    snippet,
+    split_compounds,
+    validate_selector,
+)
 
 from tests.helpers import demo_html
 
@@ -207,3 +219,182 @@ def test_masked_mode_quotes_no_page_text_in_the_hint() -> None:
     reason = _reason(STATEMENT, BALANCE, mask=True)
     assert 'match 2 of 4 (document order) is the one next to the label "Saldo"' in reason
     assert not any(value in reason for value in ("1.234", "5.000", "9.999", "777", "234,56"))
+
+
+# ------------------------------------------------------------------ shorter selector hint
+_HINT = "a shorter selector matches exactly 1 element and passes every check: "
+_HINT_END = "; propose it if that element holds the described value"
+
+
+def _labelled(label: str) -> FieldSpec:
+    return FieldSpec.model_validate({"name": "price", "type": "decimal", "expect": {"near_text": label}})
+
+
+def _suggested(result: ValidationResult) -> str | None:
+    hints = [r for r in result.reasons if r.startswith(_HINT)]
+    if not hints:
+        return None
+    assert hints == [result.reasons[-1]] and hints[0].endswith(_HINT_END)
+    return hints[0].removeprefix(_HINT).removesuffix(_HINT_END)
+
+
+def _deep(inner: str) -> str:
+    return f"<body><main><div><div><div><div>{inner}</div></div></div></div></main></body>"
+
+
+_DEEP_PATH = "main div div div div"
+
+
+@pytest.mark.parametrize(
+    ("html", "spec", "selector", "expected"),
+    [
+        (
+            '<body><section class="ferret"><table><tr class="viper"><td>x</td></tr><tr class="viper"><td>'
+            '<div class="condor"><b class="otter">R$ 10,00</b></div></td></tr></table></section></body>',
+            PRICE,
+            "section.ferret tr.viper:nth-child(2) td .condor .otter",
+            ".otter",
+        ),
+        (
+            '<body><div class="ferret"><div class="parrot"><div class="viper"><i class="jackal">Preço à vista</i>'
+            '<b class="dove">R$ 10,00</b></div></div></div></body>',
+            PRICE,
+            ".ferret .parrot .viper:has(.jackal:contains('Preço à vista')) .dove",
+            ".dove",
+        ),
+        (
+            '<body><div class="falcon"><div class="otter"><i class="tapir">a</i>'
+            '<b class="heron">R$ 10,00</b></div></div></body>',
+            PRICE,
+            ".falcon .otter:has(.tapir:empty, .tapir:not(:empty)) .heron",
+            ".heron",
+        ),
+        (
+            '<body><section class="ferret"><table><tr class="viper"><th class="jackal">a</th></tr><tr class="viper">'
+            '<td><div class="condor"><b class="otter">R$ 10,00</b></div></td></tr></table></section></body>',
+            PRICE,
+            "section.ferret tr.viper:has(th.jackal) + tr.viper td .condor .otter",
+            ".otter",
+        ),
+        ('<body><a><i class="x"><b class="otter">R$ 10,00</b></i></a></body>', PRICE,
+         "a .x .otter, b .y .otter", ".otter"),
+        (
+            '<body><div><span class="chip-k">Saldo</span><span class="chip-v">'
+            '<b class="chip-left">R$ 10,00</b></span></div></body>',
+            _labelled("Saldo"),
+            ".chip-k:nth-of-type(4) ~ .chip-v .chip-left",
+            ".chip-left",
+        ),
+        (
+            '<body><table><tr><th class="willow">Preço à vista</th>'
+            '<td><b class="urchin">R$ 10,00</b></td></tr></table></body>',
+            _labelled("Preço à vista"),
+            "tr:has(th.willow):has-text('Preço à vista') .urchin",
+            ".urchin",
+        ),
+        (
+            _deep('<p><span class="v">R$ 10,00</span></p>') + '<aside><span class="v">R$ 9,00</span></aside>',
+            PRICE,
+            f"{_DEEP_PATH} p .v",
+            "p .v",
+        ),
+        (
+            _deep('<dl><dt class="k">a</dt><dd>R$ 1,00</dd><dt class="s">b</dt><dd>R$ 10,00</dd></dl>'),
+            PRICE,
+            f"{_DEEP_PATH} dl dt.s + dd",
+            "dt.s + dd",
+        ),
+    ],
+    ids=["deep-nth", "text-pseudo", "comma", "long-path", "list", "zero-match", "invalid-css", "pair", "sibling"],
+)  # fmt: skip
+def test_rejection_suggests_a_shorter_piece_of_the_proposal(
+    html: str, spec: FieldSpec, selector: str, expected: str
+) -> None:
+    result = validate_selector(html, spec, selector)
+    assert not result.ok  # the hint never makes the proposal valid
+    assert _suggested(result) == expected
+    assert validate_selector(html, spec, expected).ok
+
+
+@pytest.mark.parametrize(
+    ("html", "spec", "selector"),
+    [
+        (
+            "<body><table><tr><td>R$ 1,00</td></tr><tr><td>R$ 2,00</td></tr></table><b class='decoy'>R$ 9,00</b></body>",
+            PRICE,
+            "table tr:nth-child(2) td:nth-child(1), .ghost .decoy",
+        ),
+        (_deep('<b class="css-1x9fa2">R$ 10,00</b>'), PRICE, f"{_DEEP_PATH} .css-1x9fa2"),
+        ('<body><p>Limite</p><p><b class="v">R$ 10,00</b></p></body>', _labelled("Saldo"), ".ghost .v"),
+        (
+            _deep('<b class="v">R$ 10,00</b>'),
+            FieldSpec.model_validate({"name": "price", "type": "decimal", "expect": {"pattern": "USD"}}),
+            f"{_DEEP_PATH} .v",
+        ),
+        ('<body><b class="v">R$ 10,00</b></body>', PRICE, ".ghost .v"),
+        ('<body><b class="v">R$ 10,00</b></body>', PRICE, "b:has-text('x') .v"),
+        (_deep('<b class="v">R$ 1,00</b><b class="v">R$ 2,00</b>'), PRICE, f"{_DEEP_PATH} .v"),
+        (_deep('<b class="v" hidden>R$ 10,00</b>'), PRICE, f"{_DEEP_PATH} .v"),
+        ('<body><div><b class="v" hidden>R$ 10,00</b></div></body>', PRICE, "div .v"),
+        (_deep("<b>R$ 10,00</b>"), PRICE, f"{_DEEP_PATH} b"),
+    ],
+    ids=[
+        "other-element", "hash-like", "near-text", "pattern", "zero-no-label", "invalid-no-label", "many", "hidden",
+        "not-fragile", "bare-tag",
+    ],
+)  # fmt: skip
+def test_no_shorter_selector_is_suggested(html: str, spec: FieldSpec, selector: str) -> None:
+    result = validate_selector(html, spec, selector)
+    assert not result.ok and result.reasons and _suggested(result) is None
+
+
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [
+        ("a > b ~ c + d", ["d", "c d", "b d", "a d", "c + d", "b ~ c + d"]),
+        ('main [data-x="a, b > c"] .v', [".v", '[data-x="a, b > c"] .v', "main .v"]),
+        ("p:has(.a, .b) .d", [".d"]),
+        (
+            "a .x .o, b .y .o",
+            [".o", ".x .o", "a .o", "a .x .o", ".y .o", "b .o", "b .y .o"],
+        ),
+        (".v", []),
+    ],
+)
+def test_shorter_candidates_reuse_only_pieces_of_the_proposal(selector: str, expected: list[str]) -> None:
+    assert _shorter_candidates(selector) == expected
+
+
+@pytest.mark.parametrize("selector", ["div[", '.a "x .b', "a)) .b((", ",,,", ":has(", "a >> b", ".a, , .b", "\\"])
+def test_malformed_selectors_never_raise(selector: str) -> None:
+    _shorter_candidates(selector)
+    assert not validate_selector('<body><b class="b">R$ 1,00</b></body>', _labelled("Saldo"), selector).ok
+
+
+def test_hint_can_be_skipped() -> None:
+    result = validate_selector(_deep('<b class="v">R$ 10,00</b>'), PRICE, f"{_DEEP_PATH} .v", hint=False)
+    assert not result.ok and _suggested(result) is None
+
+
+def test_masked_mode_hint_quotes_no_page_text() -> None:
+    html = '<body><p>Saldo</p><p><b class="v">R$ 1.234,56</b></p></body>'
+    result = validate_selector(html, _labelled("Saldo"), ".ghost .v", mask=True)
+    assert _suggested(result) == ".v"
+    assert not any("1.234" in reason or "234,56" in reason for reason in result.reasons)
+
+
+def test_shorter_candidates_and_full_validations_are_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    long_list = ", ".join(f"a{i} b{i}" for i in range(20))
+    assert len(_shorter_candidates(long_list)) == MAX_SHORTER_CANDIDATES
+
+    validated: list[str] = []
+    original = validator._validate
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        validated.append(args[3])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(validator, "_validate", spy)
+    spec = FieldSpec.model_validate({"name": "price", "type": "decimal", "expect": {"pattern": "USD"}})
+    validate_selector(_deep('<b class="v">R$ 10,00</b>'), spec, f"{_DEEP_PATH} .v")
+    assert len(validated) == 1 + MAX_HINT_VALIDATIONS

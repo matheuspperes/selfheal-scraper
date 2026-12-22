@@ -162,7 +162,9 @@ class Healer:
         if candidate.selector == failing or not (newer or same_layout):
             return None
         # never trusts the cache blindly: the peer's selector must VALIDATE on this DOM
-        if not validate_selector(req.html, req.field, candidate.selector, strategy=candidate.strategy.value).ok:
+        if not validate_selector(
+            req.html, req.field, candidate.selector, strategy=candidate.strategy.value, hint=False
+        ).ok:
             return None
         return candidate
 
@@ -180,7 +182,7 @@ class Healer:
             if len(seen) > _HISTORY_MAX_CHECKED:
                 break
             # same deterministic gate as any proposal: it must VALIDATE on the full current DOM
-            if not validate_selector(req.html, req.field, prior.selector, strategy=prior.strategy.value).ok:
+            if not validate_selector(req.html, req.field, prior.selector, strategy=prior.strategy.value, hint=False).ok:
                 continue
             return self._promoter.promote_prior(req.domain, req.page_type, req.broken, prior, fingerprint)
         return None

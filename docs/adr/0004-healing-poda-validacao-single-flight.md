@@ -65,6 +65,9 @@ Rule: **the description only guides the LLM; anything that must be true is check
   siblings with identical tags and classes and no distinguishing attribute (prompt `heal-v3`; the `:nth` goes on the
   repeated container). When a selector matches several elements, the validator feedback says which match (in document
   order) passes visibility, `pattern` and `near_text` on its own, if exactly one does; it is only a hint.
+  Likewise, when a proposal is brittle, matches nothing or is invalid CSS, the feedback may name a shorter piece of
+  that same proposal that passes every check (same element; with nothing matched, only when `near_text` is set).
+  It is also only a hint: code never promotes a selector the LLM did not propose.
 - Limits: position is **not** verified (the validator cannot know "second"); `near_text` is not re-checked on normal
   extractions, so a label that changes while the selector still matches is not noticed until healing runs; a label split across
   tags (`Sal<b>do</b>`) is not recognized. Punctuation-only blocks (`:`, `|`) and lone currency markers (`R$`) between label and
