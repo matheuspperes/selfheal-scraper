@@ -1,5 +1,6 @@
 """Healing integration in the consumer: SelectorBrokenError -> per-field graph -> re-extraction -> HEALED / HEAL_EXHAUSTED."""
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -7,10 +8,11 @@ from selfheal_contracts import JobMessage
 from worker.aws import AwsClients
 from worker.cache.selector_cache import SelectorCache
 from worker.config import Settings
+from worker.healing.service import HealedField
 from worker.llm.base import LLMPermanentError, LLMTransientError
 from worker.llm.fake import FakeProvider
 from worker.observability.events import EventWriter
-from worker.processor import Action, MessageOutcome
+from worker.processor import Action, JobProcessor, MessageOutcome
 from worker.repo.state import JobStateRepository
 
 from tests.conftest import JOBS, SELECTORS
@@ -75,6 +77,7 @@ def test_broken_selectors_are_healed_and_job_ends_healed(healing: Harness) -> No
     job = healing.job(job_id)
     assert job["status"] == "HEALED"
     assert job["result"]["healed_fields"] == ["price", "title"]
+    assert job["result"]["llm_fields"] == ["price", "title"]  # both selectors came from an LLM call
     assert job["result"]["data"]["price"] == "3499.90"
     assert healing.rig.provider.call_count == 2  # one proposal per broken field
     events = healing.events(job_id)
@@ -111,6 +114,21 @@ def test_second_job_with_same_fingerprint_does_not_call_the_ai(healing: Harness)
     assert "HEAL_ATTEMPT" not in healing.events(second)
 
 
+def test_llm_fields_lists_only_the_fields_the_llm_proposed(healing: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A job mixing sources: healed_fields has every repaired field, llm_fields only the LLM-proposed ones."""
+    original = JobProcessor._heal_fields
+
+    def mixed(self: JobProcessor, *args: Any) -> dict[str, HealedField]:
+        healed = original(self, *args)
+        return {n: replace(h, source="deduped" if n == "title" else h.source) for n, h in healed.items()}
+
+    monkeypatch.setattr(JobProcessor, "_heal_fields", mixed)
+    job_id = healing.submit()
+    healing.run(job_id, V2)
+    result = healing.job(job_id)["result"]
+    assert result["healed_fields"] == ["price", "title"] and result["llm_fields"] == ["price"]
+
+
 def test_stale_cache_worker_reuses_peer_healing_without_ai(
     clients: AwsClients, settings: Settings, states: JobStateRepository, events: EventWriter
 ) -> None:
@@ -130,6 +148,7 @@ def test_stale_cache_worker_reuses_peer_healing_without_ai(
     stale.run(job_id, V2)
     job = stale.job(job_id)
     assert job["status"] == "HEALED" and job["result"]["data"]["title"]
+    assert job["result"]["healed_fields"] == ["price", "title"] and job["result"]["llm_fields"] == []
     assert stale.rig.provider.call_count == 0
     reuse = [e for e in list_events(stale.db, JOBS, job_id) if e.type.value == "CACHE_HIT" and "reason" in e.payload]
     assert len(reuse) == 2 and all(e.payload["reason"] == "healed_by_peer" for e in reuse)

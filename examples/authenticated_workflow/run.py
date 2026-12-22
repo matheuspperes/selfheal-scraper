@@ -49,6 +49,9 @@ DEMO_PASSWORD: Final = "demo1234"  # noqa: S105
 SESSION_COOKIE: Final = "demo_session"
 PAGE_TYPE: Final = "statement"
 PATTERN: Final = r"^R\$\s*[0-9.]+,[0-9]{2}$"
+# One more than the default: on identical cards the validator's hint ("match 2 of 4 is next to the label") reaches
+# the LLM only after its second proposal, so a third attempt lets the LLM use it.
+HEAL_ATTEMPTS: Final = 3
 
 # The selectors this script "owns" (written for layout v1). Layout v2 breaks them.
 BALANCE: Final = Field(
@@ -254,8 +257,10 @@ class Report:
 def heal_label(heal: HealOutcome | None) -> str:
     if heal is None:
         return "no   (current selector worked)"
-    if heal.healed_fields:
+    if heal.llm_fields:
         return f"YES  (LLM proposed a new selector) job={heal.job_id}"
+    if heal.healed_fields:
+        return f"no   (selector reused from the shared store, no LLM call) job={heal.job_id}"
     return f"no   (selector from the shared store, no LLM call) job={heal.job_id}"
 
 
@@ -293,7 +298,11 @@ class Workflow:
             self._login_and_open_statement()
             cookie = self._cookie()
             reader = self._client.reader(
-                self._page, domain=self._cfg.domain, page_type=PAGE_TYPE, heal_timeout_s=self._cfg.heal_timeout_s
+                self._page,
+                domain=self._cfg.domain,
+                page_type=PAGE_TYPE,
+                heal_timeout_s=self._cfg.heal_timeout_s,
+                max_heal_attempts=HEAL_ATTEMPTS,
             )
             self._step(3, "read the statement (layout v1, the script's own selectors)")
             self._read_all(reader, expect_heal=False)

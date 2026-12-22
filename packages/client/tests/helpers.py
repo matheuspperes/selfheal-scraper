@@ -93,6 +93,7 @@ def job_body(
     *,
     selectors: dict[str, str] | None = None,
     healed: list[str] | None = None,
+    llm: list[str] | None = None,
     error_code: str | None = None,
     spec_fields: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -114,6 +115,8 @@ def job_body(
     }  # fmt: skip
     if status in ("SUCCEEDED", "HEALED"):
         body["result"] = {"data": {}, "selectors_used": selectors or {}, "healed_fields": healed or []}
+        if llm is not None:  # an older server does not send the key at all
+            body["result"]["llm_fields"] = llm
     if status == "FAILED":
         body["error"] = {"code": error_code or "HEAL_EXHAUSTED", "message": "page text must not be quoted"}
     return body

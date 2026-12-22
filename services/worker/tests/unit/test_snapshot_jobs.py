@@ -191,7 +191,12 @@ def test_broken_selector_is_healed_from_the_snapshot_without_touching_the_networ
     assert outcome.action is Action.ACK
     job = bank.job(job_id)
     assert job["status"] == "HEALED"
-    assert job["result"] == {"data": {}, "selectors_used": {"balance": GOOD}, "healed_fields": ["balance"]}
+    assert job["result"] == {
+        "data": {},
+        "selectors_used": {"balance": GOOD},
+        "healed_fields": ["balance"],
+        "llm_fields": ["balance"],
+    }
     assert bank.fetcher.calls == []
     assert (bank.store.loads, bank.store.deletes) == (1, 1) and not bank.snapshot_exists(job_id)
     assert bank.provider.call_count == 1
@@ -212,7 +217,7 @@ def test_stored_selector_still_valid_succeeds_without_the_llm(bank: Bank) -> Non
     assert bank.run(job_id).action is Action.ACK
     job = bank.job(job_id)
     assert job["status"] == "SUCCEEDED"
-    assert job["result"] == {"data": {}, "selectors_used": {"balance": GOOD}, "healed_fields": []}
+    assert job["result"] == {"data": {}, "selectors_used": {"balance": GOOD}, "healed_fields": [], "llm_fields": []}
     assert bank.provider.call_count == 0 and bank.fetcher.calls == []
     assert not bank.snapshot_exists(job_id)
 

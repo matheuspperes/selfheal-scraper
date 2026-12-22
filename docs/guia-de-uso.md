@@ -100,7 +100,8 @@ Tests: `make cli-test` (httptest + teatest, `-race`) · lint: `make cli-lint` ·
 
 When a field's selector breaks (confirmed by two extractions), the worker prunes the DOM (`prune_dom`), asks the LLM
 for a proposal, **validates it deterministically** on the full DOM and only then promotes it (new `ACTIVE` version, `source=llm`).
-The job ends `HEALED` (`result.healed_fields`); if the graph exhausts its attempts, it ends `FAILED/HEAL_EXHAUSTED` and the
+The job ends `HEALED` (`result.healed_fields`, with `result.llm_fields` for the ones the LLM actually proposed; the others
+were reused from the selector history or a concurrent job, with no LLM call); if the graph exhausts its attempts, it ends `FAILED/HEAL_EXHAUSTED` and the
 message is copied to the DLQ. The 2nd job with the same layout (same fingerprint) uses the healed selector: **no AI call**.
 Events: `DOM_PRUNED`, `HEAL_ATTEMPT`, `HEAL_VALIDATED`, `SELECTOR_PROMOTED` (+ `CACHE_HIT reason=healed_by_peer`, `HEAL_DEDUPED`).
 
@@ -159,7 +160,7 @@ JSON
   snapshot (bad base64, not gzip, several gzip members, invalid UTF-8) is a 422. Errors never echo the HTML.
 - The job is processed like any other: the stored selector is tried first (the job can succeed with no AI call), and when it
   fails the healing graph proposes a new one, validated on your full HTML. The result has `data: {}` plus `selectors_used`
-  and `healed_fields`: **read the value yourself on your own page** with `selectors_used[field]`.
+  and `healed_fields` / `llm_fields`: **read the value yourself on your own page** with `selectors_used[field]`.
 - The HTML is kept for at most one hour (a separate item, never returned by any endpoint) and deleted when the job ends.
   `SNAPSHOT_UNAVAILABLE` means it was missing or expired; send a new job.
 - Idempotency compares the decompressed HTML: the same page compressed differently is a replay (200); another page under the
@@ -195,15 +196,16 @@ BALANCE = Field(
 with SelfHealClient(api_url, api_key) as client:
     reader = client.reader(page, domain="bank.example.com", page_type="statement")
     balance = reader.text(BALANCE)  # tries the selector; if it does not resolve, heals once and retries
-    if reader.last_heal:  # HealOutcome: selectors, healed_fields, job_id, trace_id, elapsed_s
+    if reader.last_heal:  # HealOutcome: selectors, healed_fields, llm_fields, job_id, trace_id, elapsed_s
         print("healed", reader.last_heal.job_id)
 ```
 
 - `reader.text(field)` waits up to `wait_s` (2 s) for the selector to match **exactly one visible element** (so a slow page
   is not taken for a breakage); if it does not, it calls `client.heal(...)` once and reads again. Healed selectors are
   remembered in memory for that reader. With `pattern` set, a selector that still matches but reads the wrong value counts
-  as broken. `client.heal(page, domain=, page_type=, fields=[...], timeout_s=60)` is the lower-level call and never retries
-  a read.
+  as broken. `client.heal(page, domain=, page_type=, fields=[...], timeout_s=60, max_heal_attempts=2)` is the lower-level call and
+  never retries a read. `max_heal_attempts` (1..5, also accepted by `client.reader(...)`) is how many proposals the worker may
+  try per field; more attempts mean more LLM calls per heal.
 - The page is **not modified**: the client serializes a detached clone. Elements are kept (so `:nth-child` still matches) but
   `script`/`style`/`svg`/`noscript`/`template` lose their content, `data:` URIs and password values are blanked, comments are
   dropped, and elements hidden by a stylesheet are marked `aria-hidden` so the worker sees what the user sees.
@@ -212,9 +214,15 @@ with SelfHealClient(api_url, api_key) as client:
 - Errors (`selfheal_client.SelfHealError` subclasses) never contain page content or the key: `ConfigurationError`, `ApiError`,
   `SnapshotTooLargeError`, `SnapshotCaptureError`, `HealTimeoutError`, `HealFailedError` (has the job's error `code`) and
   `SelectorNotUsableError` (the selector failed on the live page). `repr(client)` hides the key.
-- **What `healed` means.** `healed_fields` lists the fields the LLM promoted a new selector for in that job. The selector
-  store is shared: if it already holds a selector that fits your page (a previous run, or another client), the job succeeds
-  with no LLM call, `healed_fields` is empty and you still get the selector in `selectors`.
+- **Unknown response fields are ignored.** The client parses API responses leniently (at any depth), so future additive
+  fields do not break it; requests stay strict. Clients older than v0.4.0 reject responses that carry `llm_fields`:
+  upgrade the client together with the server (see "Upgrade" in ADR 0010).
+- **What `healed` means.** `healed_fields` lists every field the worker repaired in that job, whatever the source.
+  `llm_fields` (a subset) lists those whose selector the LLM proposed in that job; count LLM calls from `llm_fields`, not
+  from `healed_fields`. A healed field missing from `llm_fields` was reused (an older selector that fits your page again, or
+  one a concurrent job just promoted). The selector store is shared: if it already holds a selector that fits your page
+  (a previous run, or another client), the job succeeds with no LLM call, both lists are empty and you still get the
+  selector in `selectors`.
 
 A complete runnable example, with a login: [examples/authenticated_workflow](../examples/authenticated_workflow/README.md)
 (`make scenario-auth`).
